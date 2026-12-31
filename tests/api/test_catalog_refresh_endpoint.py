@@ -44,6 +44,26 @@ def test_catalog_refresh_rejects_invalid_date(tmp_path, monkeypatch) -> None:
     assert response.status_code == 422
 
 
+def test_refresh_retry_keeps_both_job_urls_pollable(tmp_path, monkeypatch) -> None:
+    db_module.configure_engine(f"sqlite:///{tmp_path / 'api.db'}")
+    monkeypatch.setenv("COLMILLO_API_KEY", "test-key")
+    monkeypatch.setenv("COLMILLO_CATALOG_DB", str(tmp_path / "catalog.db"))
+
+    def fail(store, *, job_id: str, run_date: str) -> None:
+        assert store.update_job(job_id, now=run_date, state="failed", summary="fixture failure")
+
+    monkeypatch.setattr(api_main, "run_fanatics_refresh", fail)
+    with TestClient(api_main.create_app(), headers={"X-API-Key": "test-key"}) as client:
+        payload = {"date": "2030-01-01"}
+        first = client.post("/catalog/refresh", json=payload)
+        second = client.post("/catalog/refresh", json=payload)
+        assert first.status_code == second.status_code == 202
+        for attempt, job in enumerate((first, second), start=1):
+            response = client.get(f"/catalog/jobs/{job.json()['job_id']}")
+            assert response.status_code == 200
+            assert (response.json()["attempt"], response.json()["summary"]) == (attempt, "fixture failure")
+
+
 def test_catalog_settings_can_enable_a_discovered_sport(tmp_path, monkeypatch) -> None:
     db_module.configure_engine(f"sqlite:///{tmp_path / 'api.db'}")
     monkeypatch.setenv("COLMILLO_API_KEY", "test-key")

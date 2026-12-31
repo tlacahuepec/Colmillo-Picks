@@ -1,6 +1,7 @@
 """Unit tests for TheOddsApiAdapter catalog odds provider."""
 
 import httpx
+import pytest
 
 from services.catalog.providers import (
     CatalogProvider,
@@ -209,6 +210,43 @@ def test_live_http_timeout():
     assert result.status == ProviderStatus.UNAVAILABLE
     assert result.error_category == ProviderErrorCategory.TIMEOUT
     assert result.retryable is True
+
+
+@pytest.mark.parametrize(("payload", "category"), [
+    ([], ProviderErrorCategory.UNAVAILABLE),
+    ([{"home_team": "Other home", "away_team": "Other away"}], ProviderErrorCategory.UNAVAILABLE),
+    ({"home_team": "Other home", "away_team": "Other away"}, ProviderErrorCategory.UNAVAILABLE),
+    ({"message": "unexpected upstream envelope"}, ProviderErrorCategory.INVALID_DATA),
+    ({"home_team": "Aces", "away_team": "Bears", "bookmakers": [None]},
+     ProviderErrorCategory.INVALID_DATA),
+    ("not an event", ProviderErrorCategory.INVALID_DATA),
+])
+def test_live_odds_never_confirm_an_unrelated_or_malformed_fixture(payload, category):
+    request = ProviderRequest("baseball", "odds", "2030-01-01", parameters={
+        "home_team": "Aces", "away_team": "Bears",
+    })
+    with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(200, json=payload))) as client:
+        result = TheOddsApiAdapter(TheOddsApiConfig(api_key="fixture"), client=client).fetch(request)
+    assert result.status == ProviderStatus.UNAVAILABLE
+    assert result.error_category == category and not result.retryable
+    assert not result.facts and result.observation is None
+
+
+def test_live_odds_connection_loss_is_retryable_without_replay_or_automatic_retry():
+    calls = []
+
+    def offline(request):
+        calls.append(request.method)
+        raise httpx.ConnectError("fixture disconnected")
+
+    with httpx.Client(transport=httpx.MockTransport(offline)) as client:
+        result = TheOddsApiAdapter(TheOddsApiConfig(api_key="fixture"), client=client).fetch(
+            ProviderRequest("baseball", "odds", "2030-01-01")
+        )
+    assert (result.status, result.error_category, result.retryable) == (
+        ProviderStatus.UNAVAILABLE, ProviderErrorCategory.UNAVAILABLE, True,
+    )
+    assert calls == ["GET"] and not result.facts
 
 
 def test_normalize_odds_api_event_bookmaker_dedup():

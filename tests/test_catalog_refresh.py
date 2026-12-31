@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 
 from services.catalog.contracts import CatalogEvent, CatalogSnapshot, CompletenessStatus
 from services.catalog.fanatics_markets import FanaticsCollectionResult
@@ -39,3 +40,21 @@ def test_refresh_registers_disabled_sports_without_persisting_their_events(tmp_p
     assert settings["tennis"]["enabled"] is False
     assert settings["tennis"]["retained_events"] == 0
     assert json.loads(store.get_job(job_id)["summary"])["skipped_by_sport"] == {"tennis": 1}
+
+
+def test_unexpected_refresh_failure_records_diagnostic_identity_not_provider_text(tmp_path, caplog):
+    store = CatalogStore(tmp_path / "catalog.db")
+    job_id = start_fanatics_refresh(store, run_date="2030-01-01")
+    assert job_id
+
+    class BrokenCollector:
+        def collect(self, *, run_date):
+            raise RuntimeError("raw fixture detail")
+
+    with caplog.at_level(logging.ERROR, logger="colmillo.catalog.refresh"):
+        run_fanatics_refresh(store, job_id=job_id, run_date="2030-01-01", collector_factory=BrokenCollector)
+    job = store.get_job(job_id)
+    assert job["state"] == "failed"
+    record, = [r for r in caplog.records if getattr(r, "job_id", None) == job_id]
+    assert record.exception_type == "RuntimeError"
+    assert "raw fixture detail" not in record.getMessage() + job["summary"]
