@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -142,6 +143,8 @@ def _normalize_score(raw_score: Any) -> tuple[float | None, float, list[str]]:
         parsed = float(raw_score)
     except (TypeError, ValueError):
         return None, 0.0, ["invalid_score"]
+    if math.isnan(parsed):
+        return None, 0.0, ["invalid_score"]
 
     normalized = parsed * 100.0 if -1.0 <= parsed <= 1.0 else parsed
     if normalized < 0.0:
@@ -156,6 +159,10 @@ def _normalize_score(raw_score: Any) -> tuple[float | None, float, list[str]]:
 def _risk_flags(pick: Mapping[str, Any], *, extra_flags: Iterable[str]) -> tuple[str, ...]:
     explainability = pick.get("explainability")
     raw_flags = explainability.get("risk_flags") if isinstance(explainability, Mapping) else []
+    if raw_flags is None:
+        raw_flags = []
+    elif isinstance(raw_flags, str):
+        raw_flags = [raw_flags]
     flags = [str(flag).strip() for flag in raw_flags if str(flag).strip()]
     flags.extend(flag for flag in extra_flags if flag)
     return tuple(sorted(set(flags)))
