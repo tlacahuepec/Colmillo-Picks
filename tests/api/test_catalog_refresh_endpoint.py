@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
+import pytest
 from fastapi.testclient import TestClient
 
 from services.api import db as db_module
 from services.api import main as api_main
-from services.catalog.contracts import CatalogEvent
+from services.catalog.contracts import CanonicalRef, CatalogEvent, CatalogSnapshot
 from services.catalog.storage import CatalogStore
 
 
@@ -95,3 +98,31 @@ def test_catalog_settings_can_enable_a_discovered_sport(tmp_path, monkeypatch) -
     page = client.get("/catalog/events", params={"limit": 1}).json()
     assert [item["event_id"] for item in page["items"]] == ["tennis:1"]
     assert (page["limit"], page["offset"], page["catalog"]["events"]) == (1, 0, 1)
+
+
+@pytest.mark.parametrize("primary", [True, False], ids=["preferred-path", "legacy-path"])
+def test_slate_and_http_read_the_same_configured_snapshot(tmp_path, monkeypatch, primary):
+    from unittest.mock import Mock
+    from match_discovery import MatchDiscoveryClient
+
+    db_module.configure_engine(f"sqlite:///{tmp_path / 'api.db'}")
+    monkeypatch.setenv("COLMILLO_API_KEY", "test-key")
+    monkeypatch.setenv("COLMILLO_CATALOG_READ_MODE", "shadow")
+    monkeypatch.setattr(api_main, "_REPO_ROOT", tmp_path)
+    path = tmp_path / "snapshots.db"
+    monkeypatch.setenv("COLMILLO_CATALOG_DB_PATH", str(tmp_path / "other.db" if primary else path))
+    if primary:
+        monkeypatch.setenv("COLMILLO_CATALOG_DB", str(path))
+    else:
+        monkeypatch.delenv("COLMILLO_CATALOG_DB", raising=False)
+    monkeypatch.setattr(MatchDiscoveryClient, "from_env", Mock(spec=MatchDiscoveryClient.from_env))
+    now = datetime(2030, 1, 1, tzinfo=timezone.utc)
+    event = CatalogEvent("nfl:e", "nfl", "nfl", now.isoformat(),
+                         home_team=CanonicalRef("team", "home"), away_team=CanonicalRef("team", "away"))
+    CatalogStore(path).save_snapshot(CatalogSnapshot("s", event, now.isoformat(), now.isoformat()))
+    with TestClient(api_main.create_app(), headers={"X-API-Key": "test-key"}) as client:
+        http = client.get("/catalog/events/nfl:e/snapshot")
+        assert http.status_code == 200
+    deps = api_main._build_slate_deps({"sports": ["nfl"]})
+    result = deps.read_catalog(sport="nfl", home_team="home", away_team="away", event_date="2030-01-01", now=now)
+    assert result.snapshot is not None and result.snapshot.snapshot_id == http.json()["snapshot_id"]

@@ -52,3 +52,16 @@ def test_requested_fresh_fields_do_not_trigger_provider_calls():
     partial = reader.read(**match, requested_resources=("markets.moneyline", "markets.spread"))
     assert partial.refresh_resources == ("markets.spread",)
     assert [call[-1] for call in calls] == [("markets.spread",)]
+
+
+def test_explicitly_incomplete_resource_is_not_treated_as_a_fresh_hit():
+    now = datetime(2026, 9, 11, 12, tzinfo=timezone.utc)
+    snapshot = CatalogSnapshot(
+        "s", CatalogEvent("e", "nfl", "nfl", now.isoformat()), now.isoformat(), now.isoformat(),
+        fields=(CatalogField("markets.home", -110, now.isoformat()),), missing_fields=("markets",),
+    )
+    result = CatalogFirstReader(lookup=lambda *_: snapshot).read(
+        sport="nfl", home_team="A", away_team="B", event_date="2026-09-11",
+        requested_resources=("markets",), now=now,
+    )
+    assert (result.source, result.refresh_resources) == ("catalog_stale", ("markets",))

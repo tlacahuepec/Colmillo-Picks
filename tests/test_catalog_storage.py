@@ -80,6 +80,19 @@ def test_event_listing_filters_and_paginates(tmp_path):
     assert store.list_events(limit=1, offset=1)[0]["event_id"] == "soccer:event:1"
 
 
+def test_discovery_cache_write_expires_old_keys_without_evicting_live_results(tmp_path):
+    store = CatalogStore(tmp_path / "catalog.db")
+    for key, created, expires in [
+        ("old-version", "2030-01-01", "2030-01-02"),
+        ("live", "2030-01-01", "2030-01-03"), ("new", "2030-01-02", "2030-01-03"),
+    ]:
+        store.save_discovery_cache(cache_key=key, response={"key": key}, confidence="high",
+                                   created_at=created, expires_at=expires)
+    assert not store.clear_discovery_cache("old-version")
+    assert store.get_discovery_cache("live", now="2030-01-02")["key"] == "live"
+    assert store.get_discovery_cache("new", now="2030-01-02")["key"] == "new"
+
+
 @pytest.mark.parametrize(("include_disabled", "expected_id"), [(False, "c"), (True, "b")])
 def test_event_page_decodes_only_returned_rows_after_visibility_and_date_filters(
     tmp_path, include_disabled, expected_id,
