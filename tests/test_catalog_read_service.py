@@ -65,3 +65,18 @@ def test_explicitly_incomplete_resource_is_not_treated_as_a_fresh_hit():
         requested_resources=("markets",), now=now,
     )
     assert (result.source, result.refresh_resources) == ("catalog_stale", ("markets",))
+
+
+def test_missing_descendant_invalidates_requested_groups_but_not_a_known_sibling():
+    now = datetime(2026, 9, 11, 12, tzinfo=timezone.utc)
+    snapshot = CatalogSnapshot(
+        "s", CatalogEvent("e", "nfl", "nfl", now.isoformat()), now.isoformat(), now.isoformat(),
+        fields=(CatalogField("markets.live.moneyline", -110, now.isoformat()),),
+        missing_fields=("markets.live.spread",),
+    )
+    reader = CatalogFirstReader(lookup=lambda *_: snapshot)
+    match = dict(sport="nfl", home_team="A", away_team="B", event_date="2026-09-11", now=now)
+    for group in ("markets", "markets.live"):
+        result = reader.read(**match, requested_resources=(group,))
+        assert (result.source, result.refresh_resources) == ("catalog_stale", (group,))
+    assert reader.read(**match, requested_resources=("markets.live.moneyline",)).source == "catalog"

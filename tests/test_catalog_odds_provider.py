@@ -242,6 +242,42 @@ def test_live_odds_invalid_json_is_not_a_transport_retry():
     assert (result.error_category, result.retryable) == (ProviderErrorCategory.INVALID_DATA, False)
 
 
+@pytest.mark.parametrize(("starts", "expected"), [
+    (["2030-06-09T19:00:00Z", "2030-06-09T23:30:00-04:00"], "1"),
+    (["2030-06-09T19:00:00Z"], None),
+    (["2030-06-10T12:00:00Z", "2030-06-10T20:00:00Z"], None),
+])
+def test_live_odds_select_a_single_fixture_on_the_requested_utc_day(starts, expected):
+    games = [{"id": str(i), "home_team": "Aces", "away_team": "Bears", "commence_time": start,
+              "bookmakers": [{"markets": [{"key": "h2h", "outcomes": [{"name": "Aces", "price": -110}]}]}]}
+             for i, start in enumerate(starts)]
+    with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(200, json=games))) as client:
+        result = TheOddsApiAdapter(TheOddsApiConfig(api_key="fixture"), client=client).fetch(
+            ProviderRequest("baseball", "odds", "2030-06-09", date="2030-06-10",
+                            parameters={"home_team": "Aces", "away_team": "Bears"})
+        )
+    if expected is None:
+        assert result.status == ProviderStatus.UNAVAILABLE and result.observation is None
+    else:
+        assert result.status == ProviderStatus.AVAILABLE and result.facts["event_id"] == expected
+
+
+def test_unused_malformed_market_does_not_erase_a_valid_prop():
+    game = {"id": "game", "home_team": "Aces", "away_team": "Bears", "bookmakers": [
+        {"key": "draftkings", "markets": [{"key": "player_points", "outcomes": [
+            {"name": "Over", "description": "Starter", "point": 21.5, "price": -110},
+        ]}]},
+        {"key": "other", "markets": [{"key": "unused_supplement", "outcomes": None}]},
+    ]}
+    with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(200, json=game))) as client:
+        result = TheOddsApiAdapter(TheOddsApiConfig(api_key="fixture"), client=client).fetch(
+            ProviderRequest("basketball", "odds", "2030-01-01", event_id="game")
+        )
+    assert result.status == ProviderStatus.AVAILABLE
+    quote, = result.facts["player_props"]
+    assert (quote["player_name"], quote["line"], quote["over_odds"]) == ("Starter", 21.5, -110)
+
+
 def test_live_odds_connection_loss_is_retryable_without_replay_or_automatic_retry():
     calls = []
 

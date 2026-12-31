@@ -1,9 +1,12 @@
 """Tests for provider-backed catalog sport adapters."""
 
+from datetime import datetime
+
 import pytest
 
 from services.catalog.contracts import Confidence, SourceObservation
 from services.catalog.providers import ProviderResult, ProviderStatus
+from services.catalog.read_service import CatalogFirstReader
 from services.catalog.sport_adapters import (
     BasketballCatalogAdapter, MlbCatalogAdapter, NflCatalogAdapter, SoccerCatalogAdapter,
 )
@@ -60,3 +63,23 @@ def test_irregular_lineup_preserves_known_team_without_inventing_players(adapter
     assert known.status == Confidence.CONFIRMED and known.players[0].display_name == "Player A"
     assert (uncertain.team_id, uncertain.status, uncertain.players) == ("B", Confidence.UNKNOWN, ())
     assert "lineups" in adapter.validate(snapshot)
+
+
+@pytest.mark.parametrize("roster", [{}, {"players": []}])
+def test_empty_roster_remains_refreshable_without_losing_the_opposing_lineup(roster):
+    now = "2026-09-11T12:00:00Z"
+    adapter = SoccerCatalogAdapter(
+        schedule_provider=FakeProvider({"matches": [{"id": "1", "home": "A", "away": "B"}]}),
+        providers={"lineups": FakeProvider({"lineups": [
+            {"team": "A", "status": "confirmed", "players": ["Starter"]},
+            {"team": "B", "status": "confirmed", **roster},
+        ]})}, clock=lambda: now,
+    )
+    event, = adapter.discover("2026-09-11")
+    snapshot = adapter.normalize(event, adapter.collect(event))
+    calls = []
+    reader = CatalogFirstReader(lookup=lambda *_: snapshot, refresh=lambda *args: calls.append(args[-1]))
+    result = reader.read(sport="soccer", home_team="A", away_team="B", event_date="2026-09-11",
+                         requested_resources=("lineups",), now=datetime.fromisoformat(now))
+    assert result.source == "catalog_stale" and calls == [("lineups",)]
+    assert result.snapshot.lineups[0].players[0].display_name == "Starter"
