@@ -1,6 +1,6 @@
 import React from "react";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { BestTodayPage } from "./BestTodayPage";
 import { api } from "../api/client";
 import {
@@ -238,5 +238,106 @@ describe("BestTodayPage Component", () => {
     expect(screen.getByText("0.94")).toBeInTheDocument();
     expect(screen.getByText(/Opponent Passing Defense: 0.92 \(weight 0.40\)/i)).toBeInTheDocument();
     expect(screen.getByText(/target_share: high, pressure_rate: low/i)).toBeInTheDocument();
+  });
+});
+
+describe("BestTodayPage accessibility and resilience", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("starts with a level-one heading and labels every control", async () => {
+    vi.spyOn(api, "listSlates").mockResolvedValue({ items: [], limit: 10, offset: 0 });
+    render(<BestTodayPage />);
+
+    expect(screen.getByRole("heading", { level: 1, name: "Best Today Slate" })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: /^Sports/ })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: /^NFL markets/ })).toBeInTheDocument();
+    expect(screen.getByRole("slider", { name: "Max matches per sport" })).toBeInTheDocument();
+    expect(screen.getByRole("slider", { name: "Top N candidates" })).toBeInTheDocument();
+    await screen.findByText(/No slates yet/i);
+  });
+
+  it("lists recent slates as buttons that keyboard users can operate and marks the current one", async () => {
+    const pastSlate1 = { ...mockSlateDetailSuccess, id: "slate-past-1" };
+    const pastSlate2 = { ...mockSlateDetailPartial, id: "slate-past-2" };
+    vi.spyOn(api, "listSlates").mockResolvedValue({ items: [pastSlate1, pastSlate2], limit: 10, offset: 0 });
+    vi.spyOn(api, "getSlate").mockImplementation(async (id: string) => (id === "slate-past-2" ? pastSlate2 : pastSlate1));
+    render(<BestTodayPage />);
+
+    const list = await screen.findByRole("list", { name: "Recent slates" });
+    const first = within(list).getByRole("button", { name: /slate-past-1/ });
+    const second = within(list).getByRole("button", { name: /slate-past-2/ });
+    await waitFor(() => expect(first).toHaveAttribute("aria-current", "true"));
+    expect(second).not.toHaveAttribute("aria-current");
+
+    fireEvent.click(second);
+
+    await waitFor(() => expect(second).toHaveAttribute("aria-current", "true"));
+    expect(first).not.toHaveAttribute("aria-current");
+    expect(await screen.findByText("Partial Pipeline Results")).toBeInTheDocument();
+  });
+
+  it("gives candidate titles heading semantics and names icon-only links", async () => {
+    vi.spyOn(api, "listSlates").mockResolvedValue({ items: [mockSlateDetailSuccess], limit: 10, offset: 0 });
+    vi.spyOn(api, "getSlate").mockResolvedValue(mockSlateDetailSuccess);
+    vi.spyOn(api, "checkAvailabilityBatch").mockResolvedValue({
+      badges: [{ player: "Bukayo Saka", market: "shots", line: 2.5, status: "available", platform: "prizepicks", platform_line: 2.5, url: "https://app.prizepicks.com/x" }],
+      fallback_mode: false,
+    });
+    render(<BestTodayPage />);
+
+    expect(await screen.findByRole("heading", { level: 3, name: /Bukayo Saka — shots 2\.5 over/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Check Availability/i }));
+
+    const link = await screen.findByRole("link", { name: "Open Bukayo Saka on prizepicks (opens in new tab)" });
+    expect(link).toHaveAttribute("href", "https://app.prizepicks.com/x");
+  });
+
+  it("explains why nothing was checked when no candidate can be checked for availability", async () => {
+    const gameBetsOnly: SlateDetail = {
+      ...mockSlateDetailSuccess,
+      candidates: [
+        {
+          rank: 1,
+          sport: "nfl",
+          subject_type: "team",
+          subject_name: "Kansas City Chiefs",
+          market: "moneyline",
+          confidence: "high",
+          normalized_score: 90,
+          risk_flags: [],
+          source_match: { home_team: "KC Chiefs", away_team: "LV Raiders" },
+        },
+      ],
+    };
+    vi.spyOn(api, "listSlates").mockResolvedValue({ items: [gameBetsOnly], limit: 10, offset: 0 });
+    vi.spyOn(api, "getSlate").mockResolvedValue(gameBetsOnly);
+    const batch = vi.spyOn(api, "checkAvailabilityBatch");
+    render(<BestTodayPage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /Check Availability/i }));
+
+    expect(await screen.findByText(/Only player props with a line can be checked/i)).toBeInTheDocument();
+    expect(batch).not.toHaveBeenCalled();
+  });
+
+  it("announces when a generated slate is ready", async () => {
+    vi.spyOn(api, "listSlates").mockResolvedValue({ items: [], limit: 10, offset: 0 });
+    vi.spyOn(api, "createSlate").mockResolvedValue(mockCreateSlateResponse);
+    vi.spyOn(api, "getSlateStatus").mockResolvedValue({ id: "slate-test-456", status: "success" });
+    vi.spyOn(api, "getSlate")
+      .mockResolvedValueOnce({ ...mockSlateDetailSuccess, status: "running" })
+      .mockResolvedValue(mockSlateDetailSuccess);
+    render(<BestTodayPage />);
+
+    fireEvent.click(screen.getByRole("button", { name: /Generate Best Today/i }));
+
+    const announcement = await screen.findByText("Slate ready with 3 ranked candidates.");
+    expect(announcement.closest('[role="status"]')).not.toBeNull();
   });
 });

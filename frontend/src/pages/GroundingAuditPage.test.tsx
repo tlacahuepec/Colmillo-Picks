@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
 import React from "react";
 import { GroundingAuditPage } from "./GroundingAuditPage";
 import { api } from "../api/client";
@@ -80,5 +80,76 @@ describe("GroundingAuditPage Component (ISSUE-14)", () => {
 
     expect(await screen.findByText("Gemini quota exceeded")).toBeInTheDocument();
     expect(screen.queryByText("Karl-Anthony Towns")).not.toBeInTheDocument();
+  });
+});
+
+describe("GroundingAuditPage accessibility and resilience", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(api.runGroundingAudit).mockResolvedValue(mockAuditResponse as any);
+  });
+
+  it("starts with a level-one heading and labels every control", () => {
+    render(<GroundingAuditPage />);
+
+    expect(screen.getByRole("heading", { level: 1, name: "Grounding Quality Audit" })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: /^Players to Test/ })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: /^Attempts Per Player/ })).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: /Use Bible-Style Prompt/ })).toBeInTheDocument();
+  });
+
+  it("reports an honest, announced running state instead of a made-up percentage", async () => {
+    let finish: (value: unknown) => void = () => {};
+    vi.mocked(api.runGroundingAudit).mockReturnValue(new Promise((resolve) => (finish = resolve)) as any);
+    render(<GroundingAuditPage />);
+
+    fireEvent.click(screen.getByRole("button", { name: /Run Audit/i }));
+
+    const status = await screen.findByText(/Running grounding audit/i);
+    expect(status.closest('[role="status"]')).not.toBeNull();
+    expect(screen.getByRole("button", { name: /Auditing/i })).toBeDisabled();
+    // An indeterminate bar carries no value, so it cannot claim progress that is not real.
+    expect(document.querySelector('[role="progressbar"][aria-valuenow]')).toBeNull();
+
+    await act(async () => finish(mockAuditResponse));
+    expect(await screen.findByText("Karl-Anthony Towns")).toBeInTheDocument();
+    expect(screen.queryByText(/Running grounding audit/i)).not.toBeInTheDocument();
+  });
+
+  it("announces completion", async () => {
+    render(<GroundingAuditPage />);
+
+    fireEvent.click(screen.getByRole("button", { name: /Run Audit/i }));
+
+    const announcement = await screen.findByText("Audit complete: 1 player evaluated.");
+    expect(announcement.closest('[role="status"]')).not.toBeNull();
+  });
+
+  it("renders a dash instead of crashing when the API omits metrics", async () => {
+    vi.mocked(api.runGroundingAudit).mockResolvedValue({
+      summary: { avg_field_fill_rate: null },
+      players: [{ player: "Single-attempt Player", fill_rate: null, source_urls_presence: undefined, critical_nulls: null, confidence_score: null, consistency_cv: null }],
+      sources: [],
+      bible_expected: [],
+    } as any);
+    render(<GroundingAuditPage />);
+
+    fireEvent.click(screen.getByRole("button", { name: /Run Audit/i }));
+
+    expect(await screen.findByText("Single-attempt Player")).toBeInTheDocument();
+    expect(screen.queryByText(/NaN/)).not.toBeInTheDocument();
+    expect(screen.getAllByText("—").length).toBeGreaterThanOrEqual(5);
+  });
+
+  it("can be run again after a failure", async () => {
+    vi.mocked(api.runGroundingAudit).mockRejectedValueOnce(new Error("Quota exceeded")).mockResolvedValue(mockAuditResponse as any);
+    render(<GroundingAuditPage />);
+
+    fireEvent.click(screen.getByRole("button", { name: /Run Audit/i }));
+    expect(await screen.findByText("Quota exceeded")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Run Audit/i }));
+    expect(await screen.findByText("Karl-Anthony Towns")).toBeInTheDocument();
+    expect(screen.queryByText("Quota exceeded")).not.toBeInTheDocument();
   });
 });
