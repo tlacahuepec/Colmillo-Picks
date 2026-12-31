@@ -42,6 +42,10 @@ _UPSERT_OBSERVATION = """
 """
 
 
+class CatalogRefreshSuperseded(RuntimeError):
+    """The refresh attempt no longer owns the right to publish."""
+
+
 class CatalogStore:
     """Small SQLite repository with idempotent writes and immutable snapshots."""
 
@@ -227,13 +231,13 @@ class CatalogStore:
     def upsert_event(self, event: CatalogEvent) -> None:
         payload = json.dumps(to_catalog_dict(event), allow_nan=False)
         with self._connect() as connection:
+            self._register_discovered_sport(connection, event.sport)
             self._upsert_event(connection, event, payload)
 
     def _upsert_event(
         self, connection: sqlite3.Connection, event: CatalogEvent, payload: str,
     ) -> None:
         """Update the current event index using the caller's transaction."""
-        self._register_discovered_sport(connection, event.sport)
         connection.execute(
             """INSERT INTO catalog_events
                (event_id,sport,league,start_time,status,payload,updated_at)
@@ -252,15 +256,36 @@ class CatalogStore:
 
     def save_snapshot(self, snapshot: CatalogSnapshot) -> None:
         """Commit a new snapshot and its references atomically; replayed IDs are no-ops."""
+        self._save_snapshot(snapshot, refresh_job_id=None)
+
+    def save_refresh_snapshot(self, snapshot: CatalogSnapshot, *, job_id: str) -> bool:
+        """Return False for disabled sports; a superseded job cannot write any records."""
+        return self._save_snapshot(snapshot, refresh_job_id=job_id)
+
+    def _save_snapshot(self, snapshot: CatalogSnapshot, *, refresh_job_id: str | None) -> bool:
+        """Fence refresh effects and snapshot publication in the same write transaction."""
         record = to_catalog_dict(snapshot)
         payload = json.dumps(record, allow_nan=False)
         event_payload = json.dumps(record["event"], allow_nan=False)
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
+            if refresh_job_id is not None:
+                active = connection.execute(
+                    "SELECT 1 FROM catalog_job_runs WHERE job_id=? AND state='running'", (refresh_job_id,),
+                ).fetchone()
+                if not active:
+                    raise CatalogRefreshSuperseded("Catalog refresh no longer owns this attempt.")
+                key = self._register_discovered_sport(connection, snapshot.event.sport)
+                if not connection.execute(
+                    "SELECT enabled FROM catalog_sport_settings WHERE sport=?", (key,),
+                ).fetchone()["enabled"]:
+                    return False
             if connection.execute(
                 "SELECT 1 FROM catalog_snapshots WHERE snapshot_id=?", (snapshot.snapshot_id,)
             ).fetchone():
-                return
+                return True
+            if refresh_job_id is None:
+                self._register_discovered_sport(connection, snapshot.event.sport)
             self._upsert_event(connection, snapshot.event, event_payload)
             connection.executemany(_UPSERT_OBSERVATION, record["source_observations"])
             connection.execute(
@@ -271,6 +296,7 @@ class CatalogStore:
                  snapshot.as_of, snapshot.completeness.value, payload,
                  snapshot.normalization_version),
             )
+            return True
 
     def get_discovery_cache(self, cache_key: str, *, now: str) -> dict | None:
         with self._connect() as connection:

@@ -9,7 +9,7 @@ from typing import Callable
 from uuid import uuid4
 
 from services.catalog.fanatics_markets import FanaticsMarketsCollector, FanaticsMarketsError
-from services.catalog.storage import CatalogStore
+from services.catalog.storage import CatalogRefreshSuperseded, CatalogStore
 
 
 logger = logging.getLogger("colmillo.catalog.refresh")
@@ -34,11 +34,10 @@ def run_fanatics_refresh(
         skipped_by_sport: dict[str, int] = {}
         persisted = []
         for snapshot in result.snapshots:
-            sport = store.register_discovered_sport(snapshot.event.sport)
-            if store.is_sport_enabled(sport):
-                store.save_snapshot(snapshot)
+            if store.save_refresh_snapshot(snapshot, job_id=job_id):
                 persisted.append(snapshot)
             else:
+                sport = store.normalize_sport(snapshot.event.sport)
                 skipped_by_sport[sport] = skipped_by_sport.get(sport, 0) + 1
         state = "success" if persisted else "partial"
         summary = json.dumps({"snapshots": len(persisted), "market_observations": sum(
@@ -47,6 +46,8 @@ def run_fanatics_refresh(
            "supplemental_signals": result.supplemental_signals,
            "unavailable_pages": result.unavailable_pages})
         store.update_job(job_id, now=datetime.now(timezone.utc).isoformat(), state=state, summary=summary)
+    except CatalogRefreshSuperseded:
+        logger.info("catalog_refresh_superseded", extra={"job_id": job_id})
     except FanaticsMarketsError as exc:
         store.update_job(job_id, now=datetime.now(timezone.utc).isoformat(), state="failed", summary=str(exc))
     except Exception as exc:
