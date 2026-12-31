@@ -209,6 +209,29 @@ def test_matching_orphan_does_not_hide_a_published_fixture(tmp_path):
     assert found and found.snapshot_id == snapshot.snapshot_id
 
 
+def test_same_day_doubleheader_is_not_guessed_from_team_names(tmp_path):
+    store = CatalogStore(tmp_path / "catalog.db")
+    store.save_snapshot(_build_test_snapshot("one", "one", "2030-01-01T09:00:00Z"))
+    store.save_snapshot(_build_test_snapshot("two", "two", "2030-01-01T19:00:00Z"))
+    assert store.find_snapshot(sport="nfl", home_team="Chiefs", away_team="Ravens",
+                               event_date="2030-01-01") is None
+
+
+def test_unpublished_exact_fixture_blocks_another_teams_published_snapshot(tmp_path):
+    store = CatalogStore(tmp_path / "catalog.db")
+    exact = _build_test_snapshot()
+    store.upsert_event(exact.event)
+    academy = replace(exact.event, event_id="academy",
+                      home_team=CanonicalRef("team", "home-academy", "Kansas City Chiefs Academy"),
+                      away_team=CanonicalRef("team", "away-academy", "Baltimore Ravens Academy"))
+    store.save_snapshot(replace(exact, snapshot_id="academy", event=academy))
+    query = dict(sport="nfl", event_date="2026-09-11",
+                 home_team="Kansas City Chiefs", away_team="Baltimore Ravens")
+    assert store.find_snapshot(**query) is None
+    store.save_snapshot(exact)
+    assert store.find_snapshot(**query).snapshot_id == exact.snapshot_id
+
+
 def test_find_snapshot_non_matching_cases(tmp_path):
     store = CatalogStore(tmp_path / "catalog.db")
     snapshot = _build_test_snapshot()

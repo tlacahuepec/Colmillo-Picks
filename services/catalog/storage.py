@@ -8,6 +8,7 @@ only archive references and normalized contract data.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import sqlite3
 from contextlib import contextmanager
@@ -25,6 +26,14 @@ from services.catalog.contracts import (
     to_catalog_dict,
 )
 from services.catalog.archive import ArchivePolicy, archive_expiry, prepare_archive, utc_now
+
+
+logger = logging.getLogger("colmillo.catalog.storage")
+
+
+def _normalized_key(value: str) -> str:
+    """Normalize provider labels for comparisons without inventing an identity."""
+    return re.sub(r"[^a-z0-9]+", "_", value.casefold()).strip("_")
 
 
 _SQLITE_MAX_INTEGER = (1 << 63) - 1
@@ -159,7 +168,7 @@ class CatalogStore:
     @staticmethod
     def normalize_sport(value: str) -> str:
         """Return the stable key used by catalog persistence policy."""
-        normalized = re.sub(r"[^a-z0-9]+", "_", value.casefold()).strip("_")
+        normalized = _normalized_key(value)
         if not normalized:
             raise ValueError("sport must contain letters or numbers")
         return normalized
@@ -347,49 +356,33 @@ class CatalogStore:
 
     def get_latest_snapshot(self, event_id: str) -> dict | None:
         with self._connect() as connection:
-            row = connection.execute(
-                """SELECT payload FROM catalog_snapshots
-                   WHERE event_id=? ORDER BY created_at DESC, snapshot_id DESC LIMIT 1""",
-                (event_id,),
-            ).fetchone()
+            return self._latest_snapshot(connection, event_id)
+
+    def _latest_snapshot(self, connection: sqlite3.Connection, event_id: str) -> dict | None:
+        row = connection.execute(
+            """SELECT payload FROM catalog_snapshots
+               WHERE event_id=? ORDER BY created_at DESC, snapshot_id DESC LIMIT 1""",
+            (event_id,),
+        ).fetchone()
         return self._decode_snapshot(row["payload"]) if row else None
 
     def get_latest_snapshot_object(self, event_id: str) -> CatalogSnapshot | None:
         """Return the latest snapshot for event_id as a typed CatalogSnapshot."""
-        with self._connect() as connection:
-            row = connection.execute(
-                """SELECT payload FROM catalog_snapshots
-                   WHERE event_id=? ORDER BY created_at DESC, snapshot_id DESC LIMIT 1""",
-                (event_id,),
-            ).fetchone()
-        return snapshot_from_dict(self._decode_snapshot(row["payload"])) if row else None
+        record = self.get_latest_snapshot(event_id)
+        return snapshot_from_dict(record) if record is not None else None
 
-    @classmethod
-    def _match_team(cls, team: CanonicalRef | None, target_name: str) -> bool:
-        if not team or not target_name:
-            return False
-        target = cls.normalize_sport(target_name) if target_name.strip() else ""
-        if not target:
-            return False
-
-        candidates: list[str] = []
-        if team.canonical_id:
-            candidates.append(cls.normalize_sport(team.canonical_id))
-            slug = team.canonical_id.split(":")[-1]
-            candidates.append(cls.normalize_sport(slug))
-        if team.display_name:
-            candidates.append(cls.normalize_sport(team.display_name))
-        for alias in team.provider_ids.values():
-            if alias:
-                candidates.append(cls.normalize_sport(alias))
-
-        candidates = [c for c in candidates if c]
-        for candidate in candidates:
-            if target == candidate:
-                return True
-            if len(target) >= 3 and (target in candidate or candidate in target):
-                return True
-        return False
+    @staticmethod
+    def _team_match_score(team: CanonicalRef | None, target: str) -> int:
+        """Rank an exact name/alias above a partial name, with zero denoting no match."""
+        if not team or not target:
+            return 0
+        names = (team.canonical_id, team.canonical_id.rsplit(":", 1)[-1],
+                 team.display_name, *team.provider_ids.values())
+        candidates = {_normalized_key(name) for name in names if isinstance(name, str) and name}
+        if target in candidates:
+            return 2
+        return int(any(min(len(target), len(name)) >= 3 and (target in name or name in target)
+                       for name in candidates))
 
     def find_snapshot(
         self,
@@ -402,42 +395,43 @@ class CatalogStore:
         """Find the latest CatalogSnapshot matching sport, teams, and event date."""
         try:
             norm_sport = self.normalize_sport(sport)
+            day = datetime.fromisoformat(event_date).date().isoformat()
         except ValueError:
+            logger.warning("catalog_lookup_invalid_request")
             return None
 
-        date_prefix = event_date[:10] if len(event_date) >= 10 else event_date
+        home, away = _normalized_key(home_team), _normalized_key(away_team)
         with self._connect() as connection:
+            connection.execute("BEGIN")
             rows = connection.execute(
-                """SELECT event_id, payload FROM catalog_events
-                   WHERE sport=? AND (start_time LIKE ? OR start_time LIKE ?)
-                   ORDER BY start_time, event_id""",
-                (norm_sport, f"{date_prefix}%", f"%{date_prefix}%"),
-            ).fetchall()
-
+                """SELECT e.event_id,e.payload,EXISTS(
+                       SELECT 1 FROM catalog_snapshots s WHERE s.event_id=e.event_id
+                   ) AS published FROM catalog_events e WHERE e.sport=? AND e.start_time GLOB ?""",
+                (norm_sport, day + "*"),
+            )
+            best_rank = (0, False)
             matching_event_id: str | None = None
             for row in rows:
                 try:
                     event = catalog_event_from_dict(self._decode_snapshot(row["payload"]))
-                except Exception:
+                except (ValueError, KeyError, TypeError, AttributeError) as exc:
+                    logger.warning("catalog_event_invalid", extra={"exception_type": type(exc).__name__})
                     continue
-                if self._match_team(event.home_team, home_team) and self._match_team(event.away_team, away_team):
-                    matching_event_id = event.event_id
-                    break
-
-            if not matching_event_id:
+                h = self._team_match_score(event.home_team, home)
+                a = self._team_match_score(event.away_team, away)
+                if h and a:
+                    # Publication breaks identity ties; it must not outrank a better fixture match.
+                    published = bool(row["published"])
+                    rank = (h + a, published)
+                    if rank > best_rank:
+                        best_rank = rank
+                        matching_event_id = row["event_id"] if published else None
+                    elif rank == best_rank:
+                        matching_event_id = None
+            if matching_event_id is None:
                 return None
-
-            snap_row = connection.execute(
-                """SELECT payload FROM catalog_snapshots
-                   WHERE event_id=?
-                   ORDER BY created_at DESC, snapshot_id DESC
-                   LIMIT 1""",
-                (matching_event_id,),
-            ).fetchone()
-            if not snap_row:
-                return None
-
-            return snapshot_from_dict(self._decode_snapshot(snap_row["payload"]))
+            record = self._latest_snapshot(connection, matching_event_id)
+            return snapshot_from_dict(record) if record is not None else None
 
     def list_events(self, *, sport: str | None = None, start_from: str | None = None,
                     start_to: str | None = None, limit: int = 100, offset: int = 0,
