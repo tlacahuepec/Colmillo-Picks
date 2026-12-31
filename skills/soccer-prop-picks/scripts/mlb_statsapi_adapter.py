@@ -243,10 +243,18 @@ class StatsAPIPlayerStatsAdapter:
         self._client = client or httpx.Client()
         self._config = config or StatsAPIConfig()
 
-    def get_player_stats(self, *, player_id: int, season: int | None = None) -> MLBPlayerStatsResult:
+    def get_player_stats(
+        self, *, player_id: int, season: int | None = None, group: str | None = None
+    ) -> MLBPlayerStatsResult:
+        """Fetch one person's season totals and game log.
+
+        ``group`` ("hitting" or "pitching") requests and keeps only that stat group,
+        so a two-way player's hitting and pitching lines are never mixed. A response
+        describing a different person is rejected as ``player_mismatch``.
+        """
         try:
             url = f"{self._config.base_url}/api/v1/people/{player_id}"
-            params = {"hydrate": "stats(group=[hitting,pitching],type=[season,gameLog])"}
+            params = {"hydrate": _stats_hydrate(group=group, season=season)}
 
             response = _fetch_with_retry(self._client, url, params=params, config=self._config)
             if response is None:
@@ -263,10 +271,15 @@ class StatsAPIPlayerStatsAdapter:
                 return MLBPlayerStatsResult(meta=_build_meta(available=False, error="player_not_found"))
 
             player = people[0]
+            if player.get("id") != player_id:
+                return MLBPlayerStatsResult(meta=_build_meta(available=False, error="player_mismatch"))
+
             season_stats: dict[str, Any] = {}
             game_log: list[dict[str, Any]] = []
 
             for stat_group in player.get("stats", []):
+                if group is not None and (stat_group.get("group") or {}).get("displayName") != group:
+                    continue
                 stat_type = stat_group.get("type", {}).get("displayName", "")
                 splits = stat_group.get("splits", [])
                 if stat_type == "season" and splits:
@@ -279,6 +292,7 @@ class StatsAPIPlayerStatsAdapter:
             return MLBPlayerStatsResult(
                 meta=_build_meta(available=True),
                 player_id=player_id,
+                player_name=player.get("fullName"),
                 season_stats=season_stats,
                 game_log=game_log,
             )
@@ -457,6 +471,12 @@ class StatsAPIBallparkAdapter:
         except Exception as exc:
             emit("provider_failed", provider="mlb_statsapi", level="WARNING", outcome="failed", **error_info(exc))
             return BallparkResult(meta=_build_meta(available=False, error=error_info(exc)["error_code"]))
+
+
+def _stats_hydrate(*, group: str | None, season: int | None) -> str:
+    groups = group or "hitting,pitching"
+    season_filter = f",season={season}" if season is not None else ""
+    return f"stats(group=[{groups}],type=[season,gameLog]{season_filter})"
 
 
 def _is_numeric(value: Any) -> bool:

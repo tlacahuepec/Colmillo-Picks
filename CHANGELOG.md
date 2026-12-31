@@ -29,6 +29,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 ### Fixed
 - Fixed silent `ImportError` in worker outcome resolution caused by importing nonexistent `get_llm_client` from `llm.client` (#359).
 - MLB and basketball picks no longer use invented odds. Without `THE_ODDS_API_KEY`, `TheOddsApiAdapter` previously replayed bundled sample games and generated lines for any requested player, labelled as sportsbook offers. It now reports the provider unavailable, and replay requires `TheOddsApiConfig(replay=True)` (AUD-01).
+- MLB scoring now receives player statistics. `MLBCollectionService` never called its player-stats port, so every MLB pick was scored without statistics and its direction defaulted to over. It now fetches each lineup batter's hitting stats and each probable pitcher's pitching stats from MLB StatsAPI, attaches them only when the person ID and name match, and maps them to the scorer's `*_per_game` and `*_last5_per_game` inputs (`mlb_player_stats.py`). Invalid values are dropped, not defaulted. `data_quality.stats_status` reports `ok`, `partial` or `unavailable` instead of a hard-coded `ok`. Baseball Gemini enrichment now asks for the same field names (AUD-02).
 
 ## [0.9.0] — 2026-09-12
 
