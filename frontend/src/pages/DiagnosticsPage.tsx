@@ -5,6 +5,7 @@ import {
   Card,
   Typography,
   Button,
+  ButtonBase,
   Chip,
   TextField,
   Select,
@@ -17,27 +18,24 @@ import {
   TableContainer,
   TableHead,
   TableRow,
-  Paper,
   CircularProgress,
   Dialog,
   DialogTitle,
   DialogContent,
   DialogActions,
-  LinearProgress,
   Alert,
 } from "@mui/material";
 import {
   Activity,
   Download,
   Key,
-  Clock,
   CheckCircle2,
-  AlertTriangle,
   RotateCcw,
-  ShieldAlert,
-} from "lucide-react";
+} from "../components/Common/icons";
 import { api } from "../api/client";
 import { DiagnosticCompleteness, DiagnosticEvent, DiagnosticOperation } from "../api/types";
+import { JsonBlock } from "../components/Common/JsonBlock";
+import { PageHeader } from "../components/Common/PageHeader";
 import { isRecord, loadPageDraft, savePageDraft } from "../state/pageDrafts";
 
 export function getNextAction(operation: DiagnosticOperation): string {
@@ -303,15 +301,10 @@ export const DiagnosticsPage: React.FC<DiagnosticsPageProps> = ({ initialOperati
 
   return (
     <Box sx={{ display: "flex", flexDirection: "column", gap: 3 }}>
-      {/* Header */}
-      <Box>
-        <Typography variant="h5" sx={{ fontWeight: 800, letterSpacing: "-0.02em" }}>
-          Diagnostics Hub
-        </Typography>
-        <Typography variant="body2" sx={{ color: "text.secondary" }}>
-          Live observability and telemetry across pipeline runs, catalog leases, and worker executions.
-        </Typography>
-      </Box>
+      <PageHeader
+        title="Diagnostics Hub"
+        description="Live observability and telemetry across pipeline runs, catalog leases, and worker executions."
+      />
 
       {/* Top Controls Bar */}
       <Card sx={{ p: 2.5, bgcolor: "background.paper" }}>
@@ -324,12 +317,13 @@ export const DiagnosticsPage: React.FC<DiagnosticsPageProps> = ({ initialOperati
               value={operationQuery}
               onChange={(e) => setOperationQuery(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && loadDiagnostics()}
+              slotProps={{ htmlInput: { "aria-label": "Search by Operation ID, Pick ID or Slate ID" } }}
             />
           </Grid>
           <Grid item xs={12} sm={6} md={2}>
             <FormControl fullWidth size="small">
-              <InputLabel>Sport</InputLabel>
-              <Select value={sportFilter} label="Sport" onChange={(e) => setSportFilter(e.target.value)}>
+              <InputLabel id="diagnostics-sport-label">Sport</InputLabel>
+              <Select labelId="diagnostics-sport-label" value={sportFilter} label="Sport" onChange={(e) => setSportFilter(e.target.value)}>
                 <MenuItem value="all">All Sports</MenuItem>
                 <MenuItem value="nba">NBA</MenuItem>
                 <MenuItem value="nfl">NFL</MenuItem>
@@ -340,8 +334,8 @@ export const DiagnosticsPage: React.FC<DiagnosticsPageProps> = ({ initialOperati
           </Grid>
           <Grid item xs={12} sm={6} md={2}>
             <FormControl fullWidth size="small">
-              <InputLabel>Outcome</InputLabel>
-              <Select value={outcomeFilter} label="Outcome" onChange={(e) => setOutcomeFilter(e.target.value)}>
+              <InputLabel id="diagnostics-outcome-label">Outcome</InputLabel>
+              <Select labelId="diagnostics-outcome-label" value={outcomeFilter} label="Outcome" onChange={(e) => setOutcomeFilter(e.target.value)}>
                 <MenuItem value="">All Outcomes</MenuItem>
                 <MenuItem value="success">Success</MenuItem>
                 <MenuItem value="failed">Failed</MenuItem>
@@ -395,7 +389,7 @@ export const DiagnosticsPage: React.FC<DiagnosticsPageProps> = ({ initialOperati
               <Typography variant="caption" sx={{ color: "text.secondary", fontWeight: 700, textTransform: "uppercase" }}>
                 {kpi.label}
               </Typography>
-              <Typography variant="h4" sx={{ fontWeight: 800, color: kpi.color, fontFamily: "monospace", mt: 0.5 }}>
+              <Typography variant="h4" component="p" sx={{ fontWeight: 800, color: kpi.color, fontFamily: "monospace", mt: 0.5 }}>
                 {kpi.val}
               </Typography>
             </Card>
@@ -417,7 +411,7 @@ export const DiagnosticsPage: React.FC<DiagnosticsPageProps> = ({ initialOperati
         <Grid item xs={12} md={6}>
           <Card sx={{ bgcolor: "background.paper", overflow: "hidden" }}>
             <TableContainer sx={{ maxHeight: 600 }}>
-              <Table stickyHeader size="small">
+              <Table stickyHeader size="small" aria-label="Diagnostic operations">
                 <TableHead>
                   <TableRow>
                     <TableCell sx={{ bgcolor: "#0D1322", fontWeight: 700 }}>Match</TableCell>
@@ -429,6 +423,8 @@ export const DiagnosticsPage: React.FC<DiagnosticsPageProps> = ({ initialOperati
                 </TableHead>
                 <TableBody>
                   {operations.map((op) => (
+                    // The whole row is clickable for pointer users; the button inside is the keyboard and
+                    // screen reader entry point, and its click bubbles up to this handler.
                     <TableRow
                       key={op.operation_id}
                       hover
@@ -437,7 +433,12 @@ export const DiagnosticsPage: React.FC<DiagnosticsPageProps> = ({ initialOperati
                       sx={{ cursor: "pointer" }}
                     >
                       <TableCell sx={{ fontSize: "0.8rem", fontWeight: 700 }}>
-                        {operationTitle(op)}
+                        <ButtonBase
+                          aria-current={selectedOp?.operation_id === op.operation_id ? "true" : undefined}
+                          sx={{ font: "inherit", textAlign: "left", color: "inherit", borderRadius: 0.5 }}
+                        >
+                          {operationTitle(op)}
+                        </ButtonBase>
                       </TableCell>
                       <TableCell sx={{ fontFamily: "monospace", fontSize: "0.8rem", color: selectedOp?.operation_id === op.operation_id ? "primary.light" : "text.primary" }}>
                         {op.operation_id.length > 20 ? `${op.operation_id.substring(0, 20)}...` : op.operation_id}
@@ -482,9 +483,9 @@ export const DiagnosticsPage: React.FC<DiagnosticsPageProps> = ({ initialOperati
             <Box sx={{ display: "flex", flexDirection: "column", gap: 2.5 }}>
               {/* Operation Summary Card */}
               <Card sx={{ p: 2.5, bgcolor: "background.paper" }}>
-                <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", mb: 1.5 }}>
+                <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 1, mb: 1.5 }}>
                   <Box>
-                    <Typography variant="h6" sx={{ fontWeight: 800 }}>Operation Summary</Typography>
+                    <Typography variant="h6" component="h2" sx={{ fontWeight: 800 }}>Operation Summary</Typography>
                     <Typography variant="caption" sx={{ fontFamily: "monospace", color: "text.secondary" }}>
                       {selectedOp.operation_id}
                     </Typography>
@@ -556,12 +557,12 @@ export const DiagnosticsPage: React.FC<DiagnosticsPageProps> = ({ initialOperati
 
               {/* Visual Pipeline Stage Timeline */}
               <Card sx={{ p: 2.5, bgcolor: "background.paper" }}>
-                <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 2 }}>
+                <Typography variant="subtitle2" component="h2" sx={{ fontWeight: 700, mb: 2 }}>
                   Pipeline Stage Progression
                 </Typography>
-                <Box sx={{ display: "flex", flexDirection: "column", gap: 1.5 }}>
+                <Box component="ol" sx={{ m: 0, p: 0, listStyle: "none", display: "flex", flexDirection: "column", gap: 1.5 }}>
                   {(selectedOp.events || []).map((ev, idx) => (
-                    <Box key={idx} sx={{ p: 1.5, bgcolor: "#070B14", borderRadius: "8px", border: "1px solid #1E293B" }}>
+                    <Box component="li" key={idx} sx={{ p: 1.5, bgcolor: "#070B14", borderRadius: "8px", border: "1px solid #1E293B" }}>
                       <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", mb: 0.5 }}>
                         <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
                           <CheckCircle2 size={16} color={ev.outcome === "failed" ? "#F43F5E" : "#10B981"} />
@@ -596,33 +597,29 @@ export const DiagnosticsPage: React.FC<DiagnosticsPageProps> = ({ initialOperati
                       )}
                     </Box>
                   ))}
-                  {(!selectedOp.events || selectedOp.events.length === 0) && (
-                    <Typography variant="body2" sx={{ color: "text.secondary", py: 2, textAlign: "center" }}>
-                      No discrete events recorded for this operation.
-                    </Typography>
-                  )}
-                  {eventsHasMore && <Button size="small" onClick={() => void loadMoreEvents()}>Load more retained events</Button>}
                 </Box>
+                {(!selectedOp.events || selectedOp.events.length === 0) && (
+                  <Typography variant="body2" sx={{ color: "text.secondary", py: 2, textAlign: "center" }}>
+                    No discrete events recorded for this operation.
+                  </Typography>
+                )}
+                {eventsHasMore && <Button size="small" sx={{ mt: 1.5 }} onClick={() => void loadMoreEvents()}>Load more retained events</Button>}
               </Card>
 
               {/* Admin Unlocked Technical Stack Trace (If unlocked) */}
               {isAdminUnlocked && (
                 <Card sx={{ p: 2.5, bgcolor: "#0D1322", border: "1px solid #F43F5E" }}>
-                  <Typography variant="subtitle2" sx={{ color: "error.light", fontWeight: 700, mb: 1 }}>
+                  <Typography variant="subtitle2" component="h2" sx={{ color: "error.light", fontWeight: 700, mb: 1 }}>
                     Admin Unredacted Technical Telemetry
                   </Typography>
-                  <Box sx={{ p: 1.5, bgcolor: "#070B14", borderRadius: "6px", fontFamily: "monospace", fontSize: "0.75rem", overflowX: "auto" }}>
-                    <pre style={{ margin: 0 }}>
-                      {JSON.stringify(selectedOp, null, 2)}
-                    </pre>
-                  </Box>
+                  <JsonBlock label="Admin telemetry" value={selectedOp} />
                 </Card>
               )}
             </Box>
           ) : (
             <Card sx={{ p: 6, textAlign: "center", bgcolor: "background.paper", borderStyle: "dashed" }}>
-              <Activity size={40} color="#64748B" style={{ marginBottom: 12 }} />
-              <Typography variant="h6" sx={{ color: "text.secondary" }}>
+              <Activity size={40} color="#7A8AA3" style={{ marginBottom: 12 }} />
+              <Typography variant="h6" component="p" sx={{ color: "text.secondary" }}>
                 Select an operation from the left table to inspect telemetry and execution stages
               </Typography>
             </Card>

@@ -19,19 +19,12 @@ import {
   TableContainer,
   TableHead,
   TableRow,
-  Paper,
   Alert,
 } from "@mui/material";
-import {
-  Search,
-  CheckCircle2,
-  XCircle,
-  Play,
-  FileCheck,
-  Globe,
-  BookOpen,
-} from "lucide-react";
+import { CheckCircle2, XCircle, Play, Globe, BookOpen } from "../components/Common/icons";
 import { api } from "../api/client";
+import { PageHeader } from "../components/Common/PageHeader";
+import { StatusRegion } from "../components/Common/StatusRegion";
 import { isRecord, loadPageDraft, savePageDraft } from "../state/pageDrafts";
 
 type GroundingDraft = { numPlayers: number; numAttempts: number; useBibleStyle: boolean };
@@ -44,10 +37,9 @@ export const GroundingAuditPage: React.FC = () => {
   const [numAttempts, setNumAttempts] = useState<number>(initialDraft.numAttempts);
   const [useBibleStyle, setUseBibleStyle] = useState<boolean>(initialDraft.useBibleStyle);
   const [running, setRunning] = useState<boolean>(false);
-  const [progress, setProgress] = useState<number>(0);
-  const [progressText, setProgressText] = useState<string>("");
   const [auditData, setAuditData] = useState<any>(null);
   const [error, setError] = useState<string | null>(null);
+  const [announcement, setAnnouncement] = useState<string>("");
 
   useEffect(() => {
     savePageDraft("grounding", { numPlayers, numAttempts, useBibleStyle });
@@ -56,18 +48,7 @@ export const GroundingAuditPage: React.FC = () => {
   const handleRunAudit = async () => {
     setRunning(true);
     setError(null);
-    setProgress(10);
-    setProgressText("Initializing Gemini search-grounding client...");
-
-    const timer = setInterval(() => {
-      setProgress((prev) => {
-        if (prev >= 90) {
-          clearInterval(timer);
-          return 90;
-        }
-        return prev + 25;
-      });
-    }, 600);
+    setAnnouncement("");
 
     try {
       const res = await api.runGroundingAudit({
@@ -75,12 +56,10 @@ export const GroundingAuditPage: React.FC = () => {
         num_attempts: numAttempts,
         use_bible_style: useBibleStyle,
       });
-      clearInterval(timer);
-      setProgress(100);
       setAuditData(res);
+      const evaluated = res.players?.length ?? 0;
+      setAnnouncement(`Audit complete: ${evaluated} ${evaluated === 1 ? "player" : "players"} evaluated.`);
     } catch (err: any) {
-      clearInterval(timer);
-      setProgress(100);
       setError(err.message || "Failed to execute grounding quality audit");
       setAuditData(null);
     } finally {
@@ -90,23 +69,19 @@ export const GroundingAuditPage: React.FC = () => {
 
   return (
     <Box sx={{ display: "flex", flexDirection: "column", gap: 3 }}>
-      {/* Header & Description */}
-      <Box>
-        <Typography variant="h5" sx={{ fontWeight: 800, letterSpacing: "-0.02em" }}>
-          Grounding Quality Audit
-        </Typography>
-        <Typography variant="body2" sx={{ color: "text.secondary" }}>
-          Evaluates Gemini search grounding quality: field-fill rate, source-URL presence, critical null rate, and cross-attempt consistency.
-        </Typography>
-      </Box>
+      <PageHeader
+        title="Grounding Quality Audit"
+        description="Evaluates Gemini search grounding quality: field-fill rate, source-URL presence, critical null rate, and cross-attempt consistency."
+      />
+      <StatusRegion message={announcement} />
 
       {/* Audit Configuration Card */}
       <Card sx={{ p: 3, bgcolor: "background.paper" }}>
         <Grid container spacing={2} alignItems="center">
           <Grid item xs={12} sm={3}>
             <FormControl fullWidth size="small">
-              <InputLabel>Players to Test</InputLabel>
-              <Select value={numPlayers} label="Players to Test" onChange={(e: any) => setNumPlayers(e.target.value)}>
+              <InputLabel id="audit-players-label">Players to Test</InputLabel>
+              <Select labelId="audit-players-label" value={numPlayers} label="Players to Test" onChange={(e) => setNumPlayers(Number(e.target.value))}>
                 <MenuItem value={1}>1 Player (Fast)</MenuItem>
                 <MenuItem value={2}>2 Players</MenuItem>
                 <MenuItem value={3}>3 Players (Standard)</MenuItem>
@@ -117,8 +92,8 @@ export const GroundingAuditPage: React.FC = () => {
 
           <Grid item xs={12} sm={3}>
             <FormControl fullWidth size="small">
-              <InputLabel>Attempts Per Player</InputLabel>
-              <Select value={numAttempts} label="Attempts Per Player" onChange={(e: any) => setNumAttempts(e.target.value)}>
+              <InputLabel id="audit-attempts-label">Attempts Per Player</InputLabel>
+              <Select labelId="audit-attempts-label" value={numAttempts} label="Attempts Per Player" onChange={(e) => setNumAttempts(Number(e.target.value))}>
                 <MenuItem value={1}>1 Attempt (temp=default)</MenuItem>
                 <MenuItem value={2}>2 Attempts (temp=0.7)</MenuItem>
                 <MenuItem value={3}>3 Attempts (temp=1.0 consistency)</MenuItem>
@@ -153,11 +128,12 @@ export const GroundingAuditPage: React.FC = () => {
         </Grid>
 
         {running && (
-          <Box sx={{ mt: 2.5 }}>
+          // The API reports no intermediate progress, so the bar is indeterminate rather than a guess.
+          <Box role="status" aria-live="polite" sx={{ mt: 2.5 }}>
             <Typography variant="caption" sx={{ color: "text.secondary", display: "block", mb: 0.5 }}>
-              {progressText}
+              Running grounding audit. This can take a minute or two while each player is researched...
             </Typography>
-            <LinearProgress variant="determinate" value={progress} color="primary" sx={{ height: 6, borderRadius: 3 }} />
+            <LinearProgress aria-hidden="true" color="primary" sx={{ height: 6, borderRadius: 3 }} />
           </Box>
         )}
       </Card>
@@ -178,7 +154,7 @@ export const GroundingAuditPage: React.FC = () => {
                 <Typography variant="caption" sx={{ color: "text.secondary", textTransform: "uppercase", fontWeight: 700 }}>
                   Avg Field-Fill Rate
                 </Typography>
-                <Typography variant="h4" sx={{ fontWeight: 800, color: "success.main", fontFamily: "monospace", mt: 0.5 }}>
+                <Typography variant="h4" component="p" sx={{ fontWeight: 800, color: "success.main", fontFamily: "monospace", mt: 0.5 }}>
                   {(auditData.summary.avg_field_fill_rate * 100).toFixed(1)}%
                 </Typography>
                 <Typography variant="caption" sx={{ color: "text.secondary" }}>
@@ -192,7 +168,7 @@ export const GroundingAuditPage: React.FC = () => {
                 <Typography variant="caption" sx={{ color: "text.secondary", textTransform: "uppercase", fontWeight: 700 }}>
                   Avg Source-URL Presence
                 </Typography>
-                <Typography variant="h4" sx={{ fontWeight: 800, color: "primary.main", fontFamily: "monospace", mt: 0.5 }}>
+                <Typography variant="h4" component="p" sx={{ fontWeight: 800, color: "primary.main", fontFamily: "monospace", mt: 0.5 }}>
                   {(auditData.summary.avg_source_url_presence * 100).toFixed(1)}%
                 </Typography>
                 <Typography variant="caption" sx={{ color: "text.secondary" }}>
@@ -206,7 +182,7 @@ export const GroundingAuditPage: React.FC = () => {
                 <Typography variant="caption" sx={{ color: "text.secondary", textTransform: "uppercase", fontWeight: 700 }}>
                   Avg Critical-Null Rate
                 </Typography>
-                <Typography variant="h4" sx={{ fontWeight: 800, color: "warning.main", fontFamily: "monospace", mt: 0.5 }}>
+                <Typography variant="h4" component="p" sx={{ fontWeight: 800, color: "warning.main", fontFamily: "monospace", mt: 0.5 }}>
                   {(auditData.summary.avg_critical_null_rate * 100).toFixed(1)}%
                 </Typography>
                 <Typography variant="caption" sx={{ color: "text.secondary" }}>
@@ -218,11 +194,11 @@ export const GroundingAuditPage: React.FC = () => {
 
           {/* Per-Player Results Grid */}
           <Card sx={{ p: 2.5, bgcolor: "background.paper" }}>
-            <Typography variant="h6" sx={{ fontWeight: 700, mb: 1.5 }}>
+            <Typography variant="h6" component="h2" sx={{ fontWeight: 700, mb: 1.5 }}>
               Per-Player Quality Metrics
             </Typography>
             <TableContainer>
-              <Table size="small">
+              <Table size="small" aria-label="Per-player quality metrics">
                 <TableHead>
                   <TableRow>
                     <TableCell sx={{ fontWeight: 700 }}>Player</TableCell>
@@ -256,11 +232,11 @@ export const GroundingAuditPage: React.FC = () => {
               <Card sx={{ p: 2.5, bgcolor: "background.paper" }}>
                 <Box sx={{ display: "flex", alignItems: "center", gap: 1, mb: 1.5 }}>
                   <Globe size={18} color="#06B6D4" />
-                  <Typography variant="h6" sx={{ fontWeight: 700 }}>Grounding Sources Observed</Typography>
+                  <Typography variant="h6" component="h2" sx={{ fontWeight: 700 }}>Grounding Sources Observed</Typography>
                 </Box>
-                <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
+                <Box component="ul" sx={{ m: 0, p: 0, listStyle: "none", display: "flex", flexDirection: "column", gap: 1 }}>
                   {auditData.sources.map((s: any) => (
-                    <Box key={s.domain} sx={{ display: "flex", justifyContent: "space-between", py: 0.5, borderBottom: "1px solid #1E293B" }}>
+                    <Box component="li" key={s.domain} sx={{ display: "flex", justifyContent: "space-between", py: 0.5, borderBottom: "1px solid #1E293B" }}>
                       <Typography variant="body2" sx={{ fontFamily: "monospace" }}>{s.domain}</Typography>
                       <Chip label={`${s.count} hits`} size="small" sx={{ height: 20, fontSize: "0.7rem" }} />
                     </Box>
@@ -274,16 +250,16 @@ export const GroundingAuditPage: React.FC = () => {
               <Card sx={{ p: 2.5, bgcolor: "background.paper" }}>
                 <Box sx={{ display: "flex", alignItems: "center", gap: 1, mb: 1.5 }}>
                   <BookOpen size={18} color="#10B981" />
-                  <Typography variant="h6" sx={{ fontWeight: 700 }}>Bible Expected Sources Verification</Typography>
+                  <Typography variant="h6" component="h2" sx={{ fontWeight: 700 }}>Bible Expected Sources Verification</Typography>
                 </Box>
-                <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
+                <Box component="ul" sx={{ m: 0, p: 0, listStyle: "none", display: "flex", flexDirection: "column", gap: 1 }}>
                   {auditData.bible_expected.map((b: any) => (
-                    <Box key={b.source} sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", py: 0.5, borderBottom: "1px solid #1E293B" }}>
+                    <Box component="li" key={b.source} sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", py: 0.5, borderBottom: "1px solid #1E293B" }}>
                       <Typography variant="body2" sx={{ fontFamily: "monospace" }}>{b.source}</Typography>
                       {b.present ? (
                         <Chip icon={<CheckCircle2 size={12} color="#10B981" />} label="PRESENT" size="small" sx={{ bgcolor: "rgba(16, 185, 129, 0.15)", color: "success.main", fontWeight: 700, height: 22 }} />
                       ) : (
-                        <Chip icon={<XCircle size={12} color="#F43F5E" />} label="MISSING" size="small" sx={{ bgcolor: "rgba(244, 63, 94, 0.15)", color: "error.main", fontWeight: 700, height: 22 }} />
+                        <Chip icon={<XCircle size={12} color="#F43F5E" />} label="MISSING" size="small" sx={{ bgcolor: "rgba(244, 63, 94, 0.15)", color: "error.light", fontWeight: 700, height: 22 }} />
                       )}
                     </Box>
                   ))}

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   Box,
   AppBar,
@@ -16,18 +16,24 @@ import {
   IconButton,
   Tooltip,
 } from "@mui/material";
-import {
-  Sparkles,
-  Target,
-  History,
-  Activity,
-  Database,
-  Search,
-  Settings,
-  ShieldCheck,
-} from "lucide-react";
+import type { LucideProps } from "lucide-react";
+import { Sparkles, Target, History, Activity, Database, Search, Settings, ShieldCheck } from "../Common/icons";
+import { visuallyHidden } from "../Common/visuallyHidden";
 import { api } from "../../api/client";
+import { NAV_ITEMS, type TabType } from "../../navigation";
 import { clearAllPageDrafts } from "../../state/pageDrafts";
+
+const MAIN_CONTENT_ID = "main-content";
+const TABPANEL_ID = "main-tabpanel";
+
+const NAV_ICONS: Record<TabType, React.FC<LucideProps>> = {
+  generate: Target,
+  history: History,
+  slate: Sparkles,
+  grounding: Search,
+  diagnostics: Activity,
+  catalog: Database,
+};
 
 interface AppShellProps {
   currentTab: string;
@@ -42,6 +48,7 @@ export const AppShell: React.FC<AppShellProps> = ({ currentTab, onTabChange, chi
   const [healthStatus, setHealthStatus] = useState<string>("checking");
   const [hitRate, setHitRate] = useState<number | null>(null);
   const [decidedCount, setDecidedCount] = useState<number>(0);
+  const mainRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
     api.getHealth()
@@ -74,17 +81,52 @@ export const AppShell: React.FC<AppShellProps> = ({ currentTab, onTabChange, chi
     window.location.reload();
   };
 
+  // A real hash link would trigger the hash router, so the skip link only moves focus.
+  const skipToMain = (event: React.MouseEvent) => {
+    event.preventDefault();
+    mainRef.current?.focus();
+  };
+
   return (
     <Box sx={{ display: "flex", flexDirection: "column", minHeight: "100vh", bgcolor: "background.default" }}>
-      {/* Top Header */}
+      <Box
+        component="a"
+        href={`#${MAIN_CONTENT_ID}`}
+        onClick={skipToMain}
+        sx={{
+          ...visuallyHidden,
+          "&:focus": {
+            position: "fixed",
+            top: 8,
+            left: 8,
+            zIndex: (theme) => theme.zIndex.tooltip + 1,
+            width: "auto",
+            height: "auto",
+            margin: 0,
+            clip: "auto",
+            overflow: "visible",
+            px: 2,
+            py: 1,
+            borderRadius: 1,
+            bgcolor: "primary.main",
+            color: "primary.contrastText",
+            fontWeight: 700,
+            textDecoration: "none",
+          },
+        }}
+      >
+        Skip to main content
+      </Box>
       <AppBar position="sticky" elevation={0} sx={{ bgcolor: "background.paper", borderBottom: "1px solid", borderColor: "divider" }}>
-        <Toolbar sx={{ justifyContent: "space-between", px: { xs: 2, md: 3 } }}>
+        <Toolbar sx={{ flexWrap: "wrap", gap: { xs: 1, md: 2 }, py: 0.5, px: { xs: 2, md: 3 } }}>
           {/* Brand */}
-          <Box sx={{ display: "flex", alignItems: "center", gap: 1.5 }}>
+          <Box sx={{ display: "flex", alignItems: "center", gap: 1.5, minWidth: 0 }}>
             <Box
+              aria-hidden="true"
               sx={{
                 width: 38,
                 height: 38,
+                flexShrink: 0,
                 borderRadius: "10px",
                 background: "linear-gradient(135deg, #06B6D4, #3B82F6)",
                 display: "flex",
@@ -97,43 +139,68 @@ export const AppShell: React.FC<AppShellProps> = ({ currentTab, onTabChange, chi
               🐺
             </Box>
             <Box>
-              <Typography variant="h6" sx={{ fontWeight: 800, lineHeight: 1.1, letterSpacing: "-0.02em" }}>
+              <Typography variant="h6" component="div" sx={{ fontWeight: 800, lineHeight: 1.1, letterSpacing: "-0.02em" }}>
                 Colmillo<span style={{ color: "#06B6D4" }}>Picks</span>
               </Typography>
-              <Typography variant="caption" sx={{ color: "text.disabled", letterSpacing: "0.05em", textTransform: "uppercase", fontSize: "0.68rem" }}>
+              <Typography
+                variant="caption"
+                sx={{ display: { xs: "none", sm: "block" }, color: "text.disabled", letterSpacing: "0.05em", textTransform: "uppercase", fontSize: "0.68rem" }}
+              >
                 Sports Intelligence v0.9.0
               </Typography>
             </Box>
           </Box>
 
-          {/* Navigation Tabs (All 6 screens guaranteed) */}
-          <Tabs
-            value={currentTab}
-            onChange={(_, val) => onTabChange(val)}
-            textColor="primary"
-            indicatorColor="primary"
+          {/* The six screens sit on their own scrollable row until the window is wide enough for one line. */}
+          <Box
             sx={{
-              minHeight: 48,
-              "& .MuiTab-root": {
-                minHeight: 48,
-                px: 2,
-                fontSize: "0.875rem",
-                fontWeight: 600,
-                color: "text.secondary",
-                "&.Mui-selected": { color: "primary.main" },
-              },
+              order: { xs: 3, xl: 0 },
+              flex: { xs: "1 0 100%", xl: "1 1 auto" },
+              minWidth: 0,
+              borderTop: { xs: "1px solid", xl: "none" },
+              borderColor: "divider",
             }}
           >
-            <Tab icon={<Target size={16} />} iconPosition="start" label="Generate Pick" value="generate" />
-            <Tab icon={<History size={16} />} iconPosition="start" label="Pick History & Grading" value="history" />
-            <Tab icon={<Sparkles size={16} />} iconPosition="start" label="Best Today Slate" value="slate" />
-            <Tab icon={<Search size={16} />} iconPosition="start" label="Grounding Audit" value="grounding" />
-            <Tab icon={<Activity size={16} />} iconPosition="start" label="Diagnostics Hub" value="diagnostics" />
-            <Tab icon={<Database size={16} />} iconPosition="start" label="Catalog Explorer" value="catalog" />
-          </Tabs>
+            <Tabs
+              value={currentTab}
+              onChange={(_, val) => onTabChange(val)}
+              variant="scrollable"
+              scrollButtons="auto"
+              allowScrollButtonsMobile
+              textColor="primary"
+              indicatorColor="primary"
+              aria-label="Colmillo-Picks sections"
+              sx={{
+                minHeight: 48,
+                "& .MuiTab-root": {
+                  minHeight: 48,
+                  px: 2,
+                  fontSize: "0.875rem",
+                  fontWeight: 600,
+                  color: "text.secondary",
+                  "&.Mui-selected": { color: "primary.main" },
+                },
+              }}
+            >
+              {NAV_ITEMS.map(({ value, label }) => {
+                const Icon = NAV_ICONS[value];
+                return (
+                  <Tab
+                    key={value}
+                    id={`tab-${value}`}
+                    value={value}
+                    label={label}
+                    icon={<Icon size={16} />}
+                    iconPosition="start"
+                    aria-controls={value === currentTab ? TABPANEL_ID : undefined}
+                  />
+                );
+              })}
+            </Tabs>
+          </Box>
 
           {/* Quick Telemetry & Settings */}
-          <Box sx={{ display: "flex", alignItems: "center", gap: 2 }}>
+          <Box sx={{ display: "flex", alignItems: "center", gap: 2, ml: "auto" }}>
             <Box sx={{ display: { xs: "none", lg: "flex" }, alignItems: "center", gap: 1.5 }}>
               <Chip
                 icon={<ShieldCheck size={14} color="#10B981" />}
@@ -163,9 +230,16 @@ export const AppShell: React.FC<AppShellProps> = ({ currentTab, onTabChange, chi
         </Toolbar>
       </AppBar>
 
-      {/* Main Content Area */}
-      <Box sx={{ flex: 1, py: 3, px: { xs: 2, md: 3 }, maxWidth: 1600, width: "100%", mx: "auto" }}>
-        {children}
+      <Box
+        component="main"
+        id={MAIN_CONTENT_ID}
+        ref={mainRef}
+        tabIndex={-1}
+        sx={{ flex: 1, py: 3, px: { xs: 2, md: 3 }, maxWidth: 1600, width: "100%", mx: "auto", outline: "none" }}
+      >
+        <div role="tabpanel" id={TABPANEL_ID} aria-labelledby={`tab-${currentTab}`}>
+          {children}
+        </div>
       </Box>
 
       {/* Settings Dialog */}

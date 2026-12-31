@@ -6,6 +6,7 @@ import { BestTodayPage } from "./pages/BestTodayPage";
 import { GroundingAuditPage } from "./pages/GroundingAuditPage";
 import { DiagnosticsPage } from "./pages/DiagnosticsPage";
 import { CatalogPage } from "./pages/CatalogPage";
+import { NAV_ITEMS } from "./navigation";
 
 const VALID_TABS = ["generate", "history", "slate", "grounding", "diagnostics", "catalog"] as const;
 type TabType = (typeof VALID_TABS)[number];
@@ -61,8 +62,12 @@ export const App: React.FC = () => {
     }
   };
 
+  const pageLabel = NAV_ITEMS.find((item) => item.value === currentTab)?.label ?? "Colmillo-Picks";
+
   return (
     <AppShell currentTab={currentTab} onTabChange={handleTabChange}>
+      {/* React 19 hoists this into <head>, so each page is distinguishable in tabs, history and screen readers. */}
+      <title>{`${pageLabel} · Colmillo-Picks`}</title>
       {renderPage()}
     </AppShell>
   );

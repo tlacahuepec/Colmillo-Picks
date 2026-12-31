@@ -169,7 +169,7 @@ describe("BestTodayPage Component", () => {
     render(<BestTodayPage onNavigateToDiagnostics={mockNavigate} />);
 
     fireEvent.click(await screen.findByText(/Match Run Details/i));
-    fireEvent.click(await screen.findByRole("button", { name: "View diagnostics" }));
+    fireEvent.click(await screen.findByRole("button", { name: "View diagnostics for Arsenal vs Liverpool" }));
 
     expect(mockNavigate).toHaveBeenCalledWith("op-match-arsenal");
   });

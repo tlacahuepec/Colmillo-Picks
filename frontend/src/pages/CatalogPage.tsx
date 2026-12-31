@@ -17,7 +17,6 @@ import {
   TableContainer,
   TableHead,
   TableRow,
-  Paper,
   CircularProgress,
   Dialog,
   DialogTitle,
@@ -26,20 +25,16 @@ import {
   Alert,
   TextField,
 } from "@mui/material";
-import {
-  Database,
-  FileSpreadsheet,
-  Clock,
-  ShieldCheck,
-  CheckCircle2,
-  AlertCircle,
-  Archive,
-} from "lucide-react";
+import { Database, ShieldCheck } from "../components/Common/icons";
 import { api } from "../api/client";
 import { CatalogCanonicalRef, CatalogEventItem, CatalogHealthSummary, CatalogSnapshotItem, CatalogSportSetting } from "../api/types";
+import { PageHeader } from "../components/Common/PageHeader";
+import { visuallyHidden } from "../components/Common/visuallyHidden";
 import { isRecord, loadPageDraft, savePageDraft } from "../state/pageDrafts";
 
 const teamName = (team?: CatalogCanonicalRef) => team?.display_name || team?.canonical_id || "";
+const matchupLabel = (event: CatalogEventItem) =>
+  event.home_team && event.away_team ? `${teamName(event.home_team)} vs ${teamName(event.away_team)}` : "Scheduled Match";
 type CatalogDraft = { sportFilter: string; newSport: string };
 const defaultCatalogDraft = (): CatalogDraft => ({ sportFilter: "all", newSport: "" });
 const isCatalogDraft = (value: unknown): value is CatalogDraft => isRecord(value) && typeof value.sportFilter === "string" && typeof value.newSport === "string";
@@ -146,30 +141,25 @@ export const CatalogPage: React.FC = () => {
 
   return (
     <Box sx={{ display: "flex", flexDirection: "column", gap: 3 }}>
-      {/* Header */}
-      <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-        <Box>
-          <Typography variant="h5" sx={{ fontWeight: 800, letterSpacing: "-0.02em" }}>
-            Daily Sports Intelligence Catalog
-          </Typography>
-          <Typography variant="body2" sx={{ color: "text.secondary" }}>
-            Local SQLite repository holding daily schedule preparation, canonical sports contracts, and field-level freshness.
-          </Typography>
-        </Box>
-        <Box sx={{ display: "flex", gap: 1, alignItems: "center" }}>
-          <Button variant="contained" onClick={handleRefresh} disabled={refreshing} startIcon={refreshing ? <CircularProgress size={16} color="inherit" /> : <Database size={16} />}>
-            {refreshing ? "Refreshing…" : "Refresh Today's Intelligence"}
-          </Button>
-          <Chip
-            icon={<ShieldCheck size={14} color="#10B981" />}
-            label="Catalog Shadow Mode: Active"
-            variant="outlined"
-            sx={{ color: "success.main", borderColor: "rgba(16, 185, 129, 0.4)", fontWeight: 700 }}
-          />
-        </Box>
-      </Box>
+      <PageHeader
+        title="Daily Sports Intelligence Catalog"
+        description="Local SQLite repository holding daily schedule preparation, canonical sports contracts, and field-level freshness."
+        actions={
+          <Box sx={{ display: "flex", gap: 1, alignItems: "center", flexWrap: "wrap" }}>
+            <Button variant="contained" onClick={handleRefresh} disabled={refreshing} startIcon={refreshing ? <CircularProgress size={16} color="inherit" aria-hidden="true" /> : <Database size={16} />}>
+              {refreshing ? "Refreshing…" : "Refresh Today's Intelligence"}
+            </Button>
+            <Chip
+              icon={<ShieldCheck size={14} color="#10B981" />}
+              label="Catalog Shadow Mode: Active"
+              variant="outlined"
+              sx={{ color: "success.main", borderColor: "rgba(16, 185, 129, 0.4)", fontWeight: 700 }}
+            />
+          </Box>
+        }
+      />
 
-      {refreshMessage && <Alert severity="info" onClose={() => setRefreshMessage(null)}>{refreshMessage}</Alert>}
+      {refreshMessage && <Alert severity="info" role="status" onClose={() => setRefreshMessage(null)}>{refreshMessage}</Alert>}
 
       {/* Error Alert */}
       {error && (
@@ -192,9 +182,9 @@ export const CatalogPage: React.FC = () => {
       )}
 
       <Card sx={{ p: 2.5, bgcolor: "background.paper" }}>
-        <Box sx={{ display: "flex", justifyContent: "space-between", gap: 2, alignItems: "center", mb: 1 }}>
+        <Box sx={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 2, alignItems: "center", mb: 1 }}>
           <Box>
-            <Typography variant="h6" sx={{ fontWeight: 700 }}>Catalog Sports</Typography>
+            <Typography variant="h6" component="h2" sx={{ fontWeight: 700 }}>Catalog Sports</Typography>
             <Typography variant="body2" sx={{ color: "text.secondary" }}>
               Disabled sports stay retained locally but are hidden and skipped by future refreshes.
             </Typography>
@@ -212,24 +202,27 @@ export const CatalogPage: React.FC = () => {
             </Button>
           </Box>
         </Box>
-        <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1 }}>
-          {sportSettings.map((setting) => (
-            <Box key={setting.sport} sx={{ display: "flex", alignItems: "center", border: "1px solid", borderColor: "divider", borderRadius: 1, px: 1 }}>
-              <Switch
-                size="small"
-                checked={setting.enabled}
-                disabled={savingSport !== null}
-                onChange={(_event, enabled) => void handleSportSetting(setting.sport, enabled)}
-                inputProps={{ "aria-label": `Enable ${setting.sport} catalog` }}
-              />
-              <Typography variant="body2" sx={{ fontWeight: 700 }}>{setting.sport}</Typography>
-              <Typography variant="caption" sx={{ color: "text.secondary", ml: 0.75 }}>
-                {setting.retained_events} retained
-              </Typography>
-            </Box>
-          ))}
-          {sportSettings.length === 0 && <Typography variant="body2" color="text.secondary">No catalog sports discovered yet.</Typography>}
-        </Box>
+        {sportSettings.length > 0 ? (
+          <Box component="ul" aria-label="Catalog sports" sx={{ m: 0, p: 0, listStyle: "none", display: "flex", flexWrap: "wrap", gap: 1 }}>
+            {sportSettings.map((setting) => (
+              <Box component="li" key={setting.sport} sx={{ display: "flex", alignItems: "center", border: "1px solid", borderColor: "divider", borderRadius: 1, px: 1 }}>
+                <Switch
+                  size="small"
+                  checked={setting.enabled}
+                  disabled={savingSport !== null}
+                  onChange={(_event, enabled) => void handleSportSetting(setting.sport, enabled)}
+                  inputProps={{ "aria-label": `Enable ${setting.sport} catalog` }}
+                />
+                <Typography variant="body2" sx={{ fontWeight: 700 }}>{setting.sport}</Typography>
+                <Typography variant="caption" sx={{ color: "text.secondary", ml: 0.75 }}>
+                  {setting.retained_events} retained
+                </Typography>
+              </Box>
+            ))}
+          </Box>
+        ) : (
+          <Typography variant="body2" color="text.secondary">No catalog sports discovered yet.</Typography>
+        )}
       </Card>
 
       {/* Operational Health KPIs */}
@@ -245,7 +238,7 @@ export const CatalogPage: React.FC = () => {
               <Typography variant="caption" sx={{ color: "text.secondary", fontWeight: 700, textTransform: "uppercase" }}>
                 {kpi.label}
               </Typography>
-              <Typography variant="h4" sx={{ fontWeight: 800, color: kpi.color, fontFamily: "monospace", mt: 0.5 }}>
+              <Typography variant="h4" component="p" sx={{ fontWeight: 800, color: kpi.color, fontFamily: "monospace", mt: 0.5 }}>
                 {kpi.val}
               </Typography>
             </Card>
@@ -256,10 +249,10 @@ export const CatalogPage: React.FC = () => {
       {/* Filter and Events Table */}
       <Card sx={{ p: 2.5, bgcolor: "background.paper" }}>
         <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", mb: 2 }}>
-          <Typography variant="h6" sx={{ fontWeight: 700 }}>Events Catalog</Typography>
+          <Typography variant="h6" component="h2" sx={{ fontWeight: 700 }}>Events Catalog</Typography>
           <FormControl size="small" sx={{ width: 160 }}>
-            <InputLabel>Sport</InputLabel>
-            <Select value={sportFilter} label="Sport" onChange={(e) => setSportFilter(e.target.value)}>
+            <InputLabel id="catalog-sport-filter-label">Sport</InputLabel>
+            <Select labelId="catalog-sport-filter-label" value={sportFilter} label="Sport" onChange={(e) => setSportFilter(e.target.value)}>
               <MenuItem value="all">All Sports</MenuItem>
               {sportSettings.filter((setting) => setting.enabled).map((setting) => (
                 <MenuItem key={setting.sport} value={setting.sport}>{setting.sport.toUpperCase()}</MenuItem>
@@ -269,7 +262,7 @@ export const CatalogPage: React.FC = () => {
         </Box>
 
         <TableContainer>
-          <Table size="small">
+          <Table size="small" aria-label="Catalog events">
             <TableHead>
               <TableRow>
                 <TableCell sx={{ fontWeight: 700 }}>Canonical Event ID</TableCell>
@@ -290,7 +283,7 @@ export const CatalogPage: React.FC = () => {
                     <Chip label={ev.sport.toUpperCase()} size="small" sx={{ height: 20, fontSize: "0.68rem" }} />
                   </TableCell>
                   <TableCell sx={{ fontWeight: 600 }}>
-                    {ev.home_team && ev.away_team ? `${teamName(ev.home_team)} vs ${teamName(ev.away_team)}` : "Scheduled Match"}
+                    {matchupLabel(ev)}
                   </TableCell>
                   <TableCell sx={{ color: "text.secondary", fontSize: "0.8rem" }}>
                     {new Date(ev.start_time).toLocaleString([], { dateStyle: "short", timeStyle: "short" })}
@@ -303,6 +296,7 @@ export const CatalogPage: React.FC = () => {
                       size="small"
                       variant="outlined"
                       color="primary"
+                      aria-label={`Inspect Snapshot for ${matchupLabel(ev)}`}
                       onClick={() => handleInspectSnapshot(ev.event_id)}
                     >
                       Inspect Snapshot
@@ -353,12 +347,12 @@ export const CatalogPage: React.FC = () => {
               {(selectedSnapshot.payload?.prediction_markets || []).length > 0 && (
                 <>
                   <Box>
-                    <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>Prediction Markets</Typography>
+                    <Typography variant="subtitle2" component="h3" sx={{ fontWeight: 700 }}>Prediction Markets</Typography>
                     <Typography variant="caption" sx={{ color: "text.secondary" }}>
                       Fanatics Markets contract data, not sportsbook odds.
                     </Typography>
                   </Box>
-                  <Table size="small">
+                  <Table size="small" aria-label="Prediction markets">
                     <TableHead>
                       <TableRow>
                         <TableCell>Market</TableCell>
@@ -378,7 +372,12 @@ export const CatalogPage: React.FC = () => {
                           <TableCell>{market.volume || "—"}</TableCell>
                           <TableCell>{market.observed_at ? new Date(market.observed_at).toLocaleString() : "—"}</TableCell>
                           <TableCell>
-                            {market.source_url ? <a href={market.source_url} target="_blank" rel="noreferrer">View source</a> : "—"}
+                            {market.source_url ? (
+                              <a href={market.source_url} target="_blank" rel="noreferrer">
+                                View source{" "}
+                                <Box component="span" sx={visuallyHidden}>(opens in new tab)</Box>
+                              </a>
+                            ) : "—"}
                           </TableCell>
                         </TableRow>
                       ))}
@@ -388,16 +387,16 @@ export const CatalogPage: React.FC = () => {
               )}
 
               {(selectedSnapshot.payload?.missing_fields || []).length > 0 && (
-                <Alert severity="info">
+                <Alert severity="info" role="status">
                   This refresh does not yet include: {selectedSnapshot.payload.missing_fields.join(", ")}.
                 </Alert>
               )}
 
-              <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+              <Typography variant="subtitle2" component="h3" sx={{ fontWeight: 700 }}>
                 Field-Level Freshness Evaluation
               </Typography>
 
-              <Table size="small">
+              <Table size="small" aria-label="Field freshness">
                 <TableHead>
                   <TableRow>
                     <TableCell>Resource Field</TableCell>

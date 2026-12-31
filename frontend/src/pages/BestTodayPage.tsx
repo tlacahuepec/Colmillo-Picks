@@ -10,12 +10,11 @@ import {
   InputLabel,
   Slider,
   CircularProgress,
-  LinearProgress,
   Alert,
+  AlertTitle,
   Accordion,
   AccordionSummary,
   AccordionDetails,
-  Divider,
   Chip,
   Paper,
   TextField,
@@ -26,7 +25,7 @@ import {
   Zap,
   RotateCcw,
   Activity,
-} from "lucide-react";
+} from "../components/Common/icons";
 import { api } from "../api/client";
 import {
   AvailabilityBadge,
@@ -36,6 +35,11 @@ import {
   SlateSummary,
 } from "../api/types";
 import { SlateCandidateCard } from "../components/Slate/SlateCandidateCard";
+import { LoadingBlock } from "../components/Common/LoadingBlock";
+import { PageHeader } from "../components/Common/PageHeader";
+import { ProgressBanner } from "../components/Common/ProgressBanner";
+import { SelectableList, SelectableListItem } from "../components/Common/SelectableList";
+import { StatusRegion } from "../components/Common/StatusRegion";
 import { DEFAULT_TIMEZONE, isRecord, loadPageDraft, localDay, savePageDraft } from "../state/pageDrafts";
 import { runState } from "../state/runStatus";
 
@@ -55,12 +59,11 @@ function formatKickoffLocal(kickoffUtc?: string | null): string {
   }
 }
 
-function confidenceColor(conf: string | number): "success" | "warning" | "error" | "default" {
-  const c = String(conf).toLowerCase();
-  if (c === "high") return "success";
-  if (c === "medium") return "warning";
-  if (c === "low") return "error";
-  return "default";
+function describeFinishedSlate(detail: SlateDetail): string {
+  if (detail.status === "failed") return "Slate failed. See the error details below.";
+  if (detail.status === "interrupted") return "Slate interrupted. Resume it to run the remaining matches.";
+  const count = detail.candidates?.length ?? 0;
+  return `Slate ready with ${count} ranked ${count === 1 ? "candidate" : "candidates"}.`;
 }
 
 function buildAvailabilityBatchPayload(candidates: SlateRankedCandidate[]) {
@@ -126,6 +129,7 @@ export const BestTodayPage: React.FC<BestTodayPageProps> = ({ onNavigateToDiagno
   const [availBadges, setAvailBadges] = useState<Record<string, AvailabilityBadge>>({});
   const [checkingAvail, setCheckingAvail] = useState<boolean>(false);
   const [availError, setAvailError] = useState<string | null>(null);
+  const [announcement, setAnnouncement] = useState<string>("");
 
   useEffect(() => {
     savePageDraft("slate", { savedOn: localDay(), slateDate, slateSports, nflGroup, maxMatches, topN, selectedSlateId });
@@ -217,6 +221,7 @@ export const BestTodayPage: React.FC<BestTodayPageProps> = ({ onNavigateToDiagno
           const finishedDetail = await api.getSlate(slateId);
           if (selectedSlateRef.current !== slateId) return;
           setSlateDetail(finishedDetail);
+          setAnnouncement(describeFinishedSlate(finishedDetail));
           loadRecentSlates();
         }
       } catch {
@@ -315,21 +320,17 @@ export const BestTodayPage: React.FC<BestTodayPageProps> = ({ onNavigateToDiagno
 
   return (
     <Box sx={{ display: "flex", flexDirection: "column", gap: 3.5, pb: 6 }}>
-      {/* Header */}
-      <Box>
-        <Typography variant="h4" sx={{ fontWeight: 800, letterSpacing: "-0.02em", color: "#FFF" }}>
-          Best Today Slate
-        </Typography>
-        <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>
-          Generate a ranked cross-sport slate of player props and NFL game bets across today's sports calendar.
-        </Typography>
-      </Box>
+      <PageHeader
+        title="Best Today Slate"
+        description="Generate a ranked cross-sport slate of player props and NFL game bets across today's sports calendar."
+      />
+      <StatusRegion message={announcement} />
 
       {/* ========================================================================= */}
       {/* SECTION 1: SLATE GENERATOR FORM                                           */}
       {/* ========================================================================= */}
       <Card sx={{ p: 3, bgcolor: "background.paper", border: "1px solid rgba(255,255,255,0.08)" }}>
-        <Typography variant="h6" sx={{ fontWeight: 700, mb: 2, display: "flex", alignItems: "center", gap: 1 }}>
+        <Typography variant="h6" component="h2" sx={{ fontWeight: 700, mb: 2, display: "flex", alignItems: "center", gap: 1 }}>
           <Sparkles size={18} color="#06B6D4" />
           Cross-Sport Slate Generator
         </Typography>
@@ -347,8 +348,9 @@ export const BestTodayPage: React.FC<BestTodayPageProps> = ({ onNavigateToDiagno
             />
 
             <FormControl fullWidth size="small">
-              <InputLabel>Sports</InputLabel>
+              <InputLabel id="slate-sports-label">Sports</InputLabel>
               <Select
+                labelId="slate-sports-label"
                 multiple
                 value={slateSports}
                 onChange={(e: any) => setSlateSports(e.target.value)}
@@ -364,8 +366,9 @@ export const BestTodayPage: React.FC<BestTodayPageProps> = ({ onNavigateToDiagno
             </FormControl>
 
             <FormControl fullWidth size="small">
-              <InputLabel>NFL markets</InputLabel>
+              <InputLabel id="slate-nfl-group-label">NFL markets</InputLabel>
               <Select
+                labelId="slate-nfl-group-label"
                 value={nflGroup}
                 label="NFL markets"
                 onChange={(e: any) => setNflGroup(e.target.value)}
@@ -383,6 +386,7 @@ export const BestTodayPage: React.FC<BestTodayPageProps> = ({ onNavigateToDiagno
                 Max matches per sport: <strong>{maxMatches}</strong>
               </Typography>
               <Slider
+                aria-label="Max matches per sport"
                 value={maxMatches}
                 onChange={(_, val) => setMaxMatches(val as number)}
                 min={1}
@@ -398,6 +402,7 @@ export const BestTodayPage: React.FC<BestTodayPageProps> = ({ onNavigateToDiagno
                 Top N candidates: <strong>{topN}</strong>
               </Typography>
               <Slider
+                aria-label="Top N candidates"
                 value={topN}
                 onChange={(_, val) => setTopN(val as number)}
                 min={1}
@@ -415,7 +420,7 @@ export const BestTodayPage: React.FC<BestTodayPageProps> = ({ onNavigateToDiagno
             color="primary"
             size="large"
             disabled={submitting || isPolling}
-            startIcon={submitting || isPolling ? <CircularProgress size={18} color="inherit" /> : <Zap size={18} />}
+            startIcon={submitting || isPolling ? <CircularProgress size={18} color="inherit" aria-hidden="true" /> : <Zap size={18} />}
             sx={{ alignSelf: "flex-start", px: 4, py: 1.2, fontWeight: 700 }}
           >
             {submitting || isPolling ? "Generating Slate..." : "Generate Best Today"}
@@ -424,17 +429,7 @@ export const BestTodayPage: React.FC<BestTodayPageProps> = ({ onNavigateToDiagno
       </Card>
 
       {/* PIPELINE EXECUTION BANNER */}
-      {(submitting || isPolling) && (
-        <Card sx={{ p: 3, bgcolor: "background.paper", border: "1px solid rgba(6, 182, 212, 0.3)" }}>
-          <Box sx={{ display: "flex", alignItems: "center", gap: 2, mb: 1.5 }}>
-            <CircularProgress size={24} color="primary" />
-            <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
-              {submitMessage || "Processing cross-sport slate pipeline..."}
-            </Typography>
-          </Box>
-          <LinearProgress sx={{ height: 6, borderRadius: 3 }} />
-        </Card>
-      )}
+      {(submitting || isPolling) && <ProgressBanner message={submitMessage || "Processing cross-sport slate pipeline..."} />}
 
       {pollError && (
         <Alert severity="warning" action={<Button color="inherit" size="small" onClick={retrySelectedSlate}>Resume observation</Button>}>
@@ -449,7 +444,7 @@ export const BestTodayPage: React.FC<BestTodayPageProps> = ({ onNavigateToDiagno
         {/* Left: Recent Slates Rail */}
         <Card sx={{ bgcolor: "background.paper", border: "1px solid rgba(255,255,255,0.08)", overflow: "hidden" }}>
           <Box sx={{ p: 2, borderBottom: "1px solid rgba(255,255,255,0.08)", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+            <Typography variant="subtitle2" component="h2" sx={{ fontWeight: 700 }}>
               Recent Slates
             </Typography>
             <Button size="small" onClick={() => void loadRecentSlates()} startIcon={<RotateCcw size={14} />}>
@@ -458,9 +453,7 @@ export const BestTodayPage: React.FC<BestTodayPageProps> = ({ onNavigateToDiagno
           </Box>
 
           {loadingSlates ? (
-            <Box sx={{ p: 4, textAlign: "center" }}>
-              <CircularProgress size={24} />
-            </Box>
+            <LoadingBlock label="Loading recent slates..." size={24} padding={3} />
           ) : slatesError ? (
             <Box sx={{ p: 2 }}>
               <Alert severity="error" action={<Button color="inherit" size="small" onClick={() => void loadRecentSlates()}>Retry</Button>}>{slatesError}</Alert>
@@ -472,32 +465,21 @@ export const BestTodayPage: React.FC<BestTodayPageProps> = ({ onNavigateToDiagno
               </Typography>
             </Box>
           ) : (
-            <Box sx={{ maxHeight: 600, overflowY: "auto", display: "flex", flexDirection: "column" }}>
+            <SelectableList aria-label="Recent slates">
               {slates.map((s) => {
                 const isSelected = s.id === selectedSlateId;
                 const req = s.request || {};
                 const sportsStr = req.sports && req.sports.length > 0 ? req.sports.join(", ") : "all";
                 const state = runState(s);
                 return (
-                  <Box
-                    key={s.id}
-                    onClick={() => handleSelectSlate(s.id)}
-                    sx={{
-                      p: 1.8,
-                      borderBottom: "1px solid rgba(255,255,255,0.05)",
-                      cursor: "pointer",
-                      bgcolor: isSelected ? "rgba(6, 182, 212, 0.12)" : "transparent",
-                      borderLeft: isSelected ? "3px solid #06B6D4" : "3px solid transparent",
-                      "&:hover": { bgcolor: isSelected ? "rgba(6, 182, 212, 0.16)" : "rgba(255,255,255,0.03)" },
-                    }}
-                  >
+                  <SelectableListItem key={s.id} selected={isSelected} onSelect={() => handleSelectSlate(s.id)}>
                     <Typography variant="caption" sx={{ color: "text.secondary", fontFamily: "monospace", display: "block" }}>
                       <span>{s.id}</span> · {req.date || s.created_at?.split("T")[0] || "—"}
                     </Typography>
-                    <Typography variant="body2" sx={{ fontWeight: 700, color: isSelected ? "#06B6D4" : "#FFF", mt: 0.3 }}>
+                    <Typography variant="body2" component="span" sx={{ display: "block", fontWeight: 700, color: isSelected ? "#06B6D4" : "#FFF", mt: 0.3 }}>
                       {sportsStr}
                     </Typography>
-                    <Box sx={{ display: "flex", alignItems: "center", gap: 1, mt: 0.8 }}>
+                    <Box component="span" sx={{ display: "flex", alignItems: "center", gap: 1, mt: 0.8 }}>
                       <Chip
                         label={state.label}
                         size="small"
@@ -510,28 +492,25 @@ export const BestTodayPage: React.FC<BestTodayPageProps> = ({ onNavigateToDiagno
                         </Typography>
                       )}
                     </Box>
-                  </Box>
+                  </SelectableListItem>
                 );
               })}
-            </Box>
+            </SelectableList>
           )}
         </Card>
 
         {/* Right: Selected Slate Results */}
         <Box>
           {loadingDetail ? (
-            <Card sx={{ p: 6, textAlign: "center", bgcolor: "background.paper" }}>
-              <CircularProgress size={32} />
-              <Typography variant="body2" sx={{ color: "text.secondary", mt: 2 }}>
-                Loading slate details...
-              </Typography>
+            <Card sx={{ bgcolor: "background.paper" }}>
+              <LoadingBlock label="Loading slate details..." size={32} padding={6} />
             </Card>
           ) : detailError ? (
             <Alert severity="error" action={selectedSlateId ? <Button color="inherit" size="small" onClick={retrySelectedSlate}>Retry</Button> : undefined}>{detailError}</Alert>
           ) : !slateDetail ? (
             <Card sx={{ p: 6, textAlign: "center", bgcolor: "background.paper", borderStyle: "dashed" }}>
-              <Sparkles size={40} color="#64748B" style={{ marginBottom: 12 }} />
-              <Typography variant="h6" sx={{ color: "text.secondary" }}>
+              <Sparkles size={40} color="#7A8AA3" style={{ marginBottom: 12 }} />
+              <Typography variant="h6" component="p" sx={{ color: "text.secondary" }}>
                 Select or generate a slate to view top candidate props
               </Typography>
             </Card>
@@ -553,7 +532,7 @@ export const BestTodayPage: React.FC<BestTodayPageProps> = ({ onNavigateToDiagno
                 }}
               >
                 <Box>
-                  <Typography variant="h6" sx={{ fontWeight: 800, color: "#FFF" }}>
+                  <Typography variant="h6" component="h2" sx={{ fontWeight: 800, color: "#FFF" }}>
                     Slate ID: <span style={{ fontFamily: "monospace", color: "#06B6D4" }}>{slateDetail.id}</span>
                   </Typography>
                   <Typography variant="caption" sx={{ color: "text.secondary" }}>
@@ -605,9 +584,7 @@ export const BestTodayPage: React.FC<BestTodayPageProps> = ({ onNavigateToDiagno
 
                 return (
                   <Alert severity="warning" sx={{ mb: 1 }}>
-                    <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 0.5 }}>
-                      Partial Pipeline Results
-                    </Typography>
+                    <AlertTitle>Partial Pipeline Results</AlertTitle>
                     <Typography variant="body2" sx={{ mb: 1 }}>
                       Some scheduled matches encountered errors or are waiting for confirmed lineups:
                     </Typography>
@@ -630,7 +607,7 @@ export const BestTodayPage: React.FC<BestTodayPageProps> = ({ onNavigateToDiagno
               {/* Timing & Metadata Expander */}
               <Accordion sx={{ bgcolor: "background.paper", border: "1px solid rgba(255,255,255,0.08)" }}>
                 <AccordionSummary expandIcon={<ChevronDown size={18} color="#94A3B8" />}>
-                  <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+                  <Typography variant="subtitle2" component="span" sx={{ fontWeight: 700 }}>
                     Timing & Metadata
                   </Typography>
                 </AccordionSummary>
@@ -638,15 +615,15 @@ export const BestTodayPage: React.FC<BestTodayPageProps> = ({ onNavigateToDiagno
                   <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "repeat(3, 1fr)" }, gap: 2, mb: 2 }}>
                     <Box sx={{ p: 1.5, bgcolor: "rgba(0,0,0,0.2)", borderRadius: "6px", textAlign: "center" }}>
                       <Typography variant="caption" sx={{ color: "text.secondary" }}>Total Latency</Typography>
-                      <Typography variant="h6" sx={{ fontWeight: 700 }}>{slateDetail.latency_ms ?? "—"} ms</Typography>
+                      <Typography variant="h6" component="p" sx={{ fontWeight: 700 }}>{slateDetail.latency_ms ?? "—"} ms</Typography>
                     </Box>
                     <Box sx={{ p: 1.5, bgcolor: "rgba(0,0,0,0.2)", borderRadius: "6px", textAlign: "center" }}>
                       <Typography variant="caption" sx={{ color: "text.secondary" }}>Discovery Latency</Typography>
-                      <Typography variant="h6" sx={{ fontWeight: 700 }}>{slateDetail.discovery_latency_ms ?? "—"} ms</Typography>
+                      <Typography variant="h6" component="p" sx={{ fontWeight: 700 }}>{slateDetail.discovery_latency_ms ?? "—"} ms</Typography>
                     </Box>
                     <Box sx={{ p: 1.5, bgcolor: "rgba(0,0,0,0.2)", borderRadius: "6px", textAlign: "center" }}>
                       <Typography variant="caption" sx={{ color: "text.secondary" }}>Matches</Typography>
-                      <Typography variant="h6" sx={{ fontWeight: 700 }}>{slateDetail.matches_succeeded} / {slateDetail.matches_attempted}</Typography>
+                      <Typography variant="h6" component="p" sx={{ fontWeight: 700 }}>{slateDetail.matches_succeeded ?? "—"} / {slateDetail.matches_attempted ?? "—"}</Typography>
                     </Box>
                   </Box>
 
@@ -662,7 +639,7 @@ export const BestTodayPage: React.FC<BestTodayPageProps> = ({ onNavigateToDiagno
               <Card sx={{ p: 3, bgcolor: "background.paper", border: "1px solid rgba(255,255,255,0.08)" }}>
                 <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 2, mb: 2.5 }}>
                   <Box>
-                    <Typography variant="h6" sx={{ fontWeight: 700 }}>
+                    <Typography variant="h6" component="h2" sx={{ fontWeight: 700 }}>
                       Ranked Candidates ({slateDetail.candidates?.length || 0})
                     </Typography>
                     <Typography variant="caption" sx={{ color: "text.secondary" }}>
@@ -676,7 +653,7 @@ export const BestTodayPage: React.FC<BestTodayPageProps> = ({ onNavigateToDiagno
                     size="small"
                     onClick={handleCheckAvailability}
                     disabled={checkingAvail || !slateDetail.candidates || slateDetail.candidates.length === 0}
-                    startIcon={checkingAvail ? <CircularProgress size={14} color="inherit" /> : <Zap size={14} />}
+                    startIcon={checkingAvail ? <CircularProgress size={14} color="inherit" aria-hidden="true" /> : <Zap size={14} />}
                     sx={{ fontWeight: 700 }}
                   >
                     Check Availability
@@ -690,7 +667,7 @@ export const BestTodayPage: React.FC<BestTodayPageProps> = ({ onNavigateToDiagno
                     No actionable picks found. All match pipelines either failed or produced no viable candidates.
                   </Alert>
                 ) : (
-                  <Box sx={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                  <Box component="ul" sx={{ m: 0, p: 0, listStyle: "none", display: "flex", flexDirection: "column", gap: 2 }}>
                     {slateDetail.candidates.map((candidate, idx) => {
                       const player = candidate.subject_name || candidate.player || "Unknown";
                       const market = candidate.market || "Unknown";
@@ -713,14 +690,15 @@ export const BestTodayPage: React.FC<BestTodayPageProps> = ({ onNavigateToDiagno
               {slateDetail.match_runs && slateDetail.match_runs.length > 0 && (
                 <Accordion sx={{ bgcolor: "background.paper", border: "1px solid rgba(255,255,255,0.08)" }}>
                   <AccordionSummary expandIcon={<ChevronDown size={18} color="#94A3B8" />}>
-                    <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+                    <Typography variant="subtitle2" component="span" sx={{ fontWeight: 700 }}>
                       Match Run Details ({slateDetail.match_runs.length})
                     </Typography>
                   </AccordionSummary>
                   <AccordionDetails>
-                    <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
+                    <Box component="ul" sx={{ m: 0, p: 0, listStyle: "none", display: "flex", flexDirection: "column", gap: 1 }}>
                       {slateDetail.match_runs.map((r, idx) => (
                         <Paper
+                          component="li"
                           key={idx}
                           elevation={0}
                           sx={{ p: 1.5, bgcolor: "rgba(0,0,0,0.2)", border: "1px solid rgba(255,255,255,0.05)", borderRadius: "6px" }}
@@ -737,6 +715,7 @@ export const BestTodayPage: React.FC<BestTodayPageProps> = ({ onNavigateToDiagno
                             <Button
                               size="small"
                               startIcon={<Activity size={14} />}
+                              aria-label={`View diagnostics for ${r.home_team} vs ${r.away_team}`}
                               sx={{ mt: 0.75 }}
                               onClick={() => {
                                 if (onNavigateToDiagnostics) {
