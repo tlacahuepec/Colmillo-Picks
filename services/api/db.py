@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
-from sqlalchemy import DateTime, Integer, String, Text, create_engine, inspect, text
+from sqlalchemy import DateTime, Integer, String, Text, create_engine, inspect, select, text, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
@@ -382,36 +382,25 @@ def enqueue_pick_job(*, pick_id: str, request_dict: dict[str, Any], bundle_kwarg
     return job
 
 
+def _claim_next_job(session: Session, model: type[PickJob] | type[SlateJob], now: datetime) -> str | None:
+    """Claim one FIFO job with a single typed UPDATE ... RETURNING statement."""
+    first = select(model.id).where(model.state == PICK_STATUS_QUEUED).order_by(
+        model.created_at, model.id,
+    ).limit(1).scalar_subquery()
+    claim = update(model).where(model.id == first).values(
+        state=PICK_STATUS_RUNNING, attempts=model.attempts + 1, updated_at=now,
+    ).returning(model.id)
+    return session.execute(claim.execution_options(synchronize_session=False)).scalar_one_or_none()
+
+
 def dequeue_pick_job() -> PickJob | None:
     with session_scope() as session:
         now = datetime.now(timezone.utc)
-        claimed = session.execute(
-            text(
-                """
-                UPDATE pick_jobs
-                SET state = :running_state,
-                    attempts = attempts + 1,
-                    updated_at = :updated_at
-                WHERE id = (
-                    SELECT id
-                    FROM pick_jobs
-                    WHERE state = :queued_state
-                    ORDER BY created_at ASC
-                    LIMIT 1
-                )
-                RETURNING id
-                """
-            ),
-            {
-                "running_state": PICK_STATUS_RUNNING,
-                "queued_state": PICK_STATUS_QUEUED,
-                "updated_at": now,
-            },
-        ).first()
-        if claimed is None:
+        job_id = _claim_next_job(session, PickJob, now)
+        if job_id is None:
             return None
 
-        job = session.get(PickJob, str(claimed.id))
+        job = session.get(PickJob, job_id)
         if job is None:
             return None
 
@@ -744,33 +733,11 @@ def enqueue_slate_job(*, slate_id: str, request_dict: dict[str, Any]) -> SlateJo
 def dequeue_slate_job() -> SlateJob | None:
     with session_scope() as session:
         now = datetime.now(timezone.utc)
-        claimed = session.execute(
-            text(
-                """
-                UPDATE slate_jobs
-                SET state = :running_state,
-                    attempts = attempts + 1,
-                    updated_at = :updated_at
-                WHERE id = (
-                    SELECT id
-                    FROM slate_jobs
-                    WHERE state = :queued_state
-                    ORDER BY created_at ASC
-                    LIMIT 1
-                )
-                RETURNING id
-                """
-            ),
-            {
-                "running_state": PICK_STATUS_RUNNING,
-                "queued_state": PICK_STATUS_QUEUED,
-                "updated_at": now,
-            },
-        ).first()
-        if claimed is None:
+        job_id = _claim_next_job(session, SlateJob, now)
+        if job_id is None:
             return None
 
-        job = session.get(SlateJob, str(claimed.id))
+        job = session.get(SlateJob, job_id)
         if job is None:
             return None
 
