@@ -97,7 +97,8 @@ def resources_to_refresh(snapshot: CatalogSnapshot, *, now: datetime,
 
 def missing_resources(snapshot: CatalogSnapshot, requested: Iterable[str]) -> tuple[str, ...]:
     """Return requested resources absent from the snapshot's explicit facts."""
-    present = {field.name.split(".", 1)[0] for field in snapshot.fields}
+    present = {field.name for field in snapshot.fields}
+    present.update(field.name.split(".", 1)[0] for field in snapshot.fields)
     if snapshot.lineups:
         present.add("lineups")
     if snapshot.injuries:
