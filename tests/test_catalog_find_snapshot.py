@@ -1,5 +1,7 @@
 """Tests for CatalogStore.find_snapshot and contract serialization."""
 
+from dataclasses import replace
+
 from services.catalog.contracts import (
     CanonicalRef,
     CatalogEvent,
@@ -183,6 +185,28 @@ def test_find_snapshot_returns_latest_snapshot(tmp_path):
     )
     assert found is not None
     assert found.snapshot_id == "snap-2"
+
+
+def test_lookup_prefers_exact_team_identity_over_earlier_substring_match(tmp_path):
+    store = CatalogStore(tmp_path / "catalog.db")
+    dissimilar = _build_test_snapshot("early", "earlier", "2030-01-01T09:00:00Z")
+    exact = _build_test_snapshot("right", "later", "2030-01-01T12:00:00Z")
+    store.save_snapshot(replace(dissimilar, event=replace(
+        dissimilar.event, home_team=CanonicalRef("team", "farm", "Chiefs Academy"),
+    )))
+    store.save_snapshot(replace(exact, event=replace(exact.event, home_team=CanonicalRef("team", "main", "Chiefs"))))
+    query = dict(sport="nfl", home_team="Chiefs", away_team="Ravens", event_date="2030-01-01")
+    assert store.find_snapshot(**query).snapshot_id == "right"
+    assert store.find_snapshot(**{**query, "event_date": "2030-01"}) is None
+
+
+def test_matching_orphan_does_not_hide_a_published_fixture(tmp_path):
+    store = CatalogStore(tmp_path / "catalog.db")
+    snapshot = _build_test_snapshot()
+    store.upsert_event(replace(snapshot.event, event_id="first", start_time="2026-09-11T10:00:00Z"))
+    store.save_snapshot(snapshot)
+    found = store.find_snapshot(sport="nfl", home_team="Chiefs", away_team="Ravens", event_date="2026-09-11")
+    assert found and found.snapshot_id == snapshot.snapshot_id
 
 
 def test_find_snapshot_non_matching_cases(tmp_path):
