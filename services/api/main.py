@@ -1616,9 +1616,7 @@ def create_app() -> FastAPI:
 
     # ---- Picks (async) ---------------------------------------------------- #
     @app.post("/picks", response_model=PickAcceptedResponse, status_code=202)
-    async def picks(request: Request, background_tasks: BackgroundTasks) -> PickAcceptedResponse:
-        body = await request.json()
-
+    def picks(body: dict[str, Any], background_tasks: BackgroundTasks) -> PickAcceptedResponse:
         if "sport" in body:
             return _handle_structured_picks(body, background_tasks)
         return _handle_legacy_picks(body, background_tasks)
