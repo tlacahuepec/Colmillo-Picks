@@ -317,6 +317,7 @@ class CatalogStore:
     ) -> None:
         payload = json.dumps(response, ensure_ascii=True, allow_nan=False)
         with self._connect() as connection:
+            connection.execute("DELETE FROM match_discovery_cache WHERE expires_at<=?", (created_at,))
             connection.execute(
                 """INSERT INTO match_discovery_cache(cache_key,response_json,confidence,created_at,expires_at)
                    VALUES(?,?,?,?,?)
