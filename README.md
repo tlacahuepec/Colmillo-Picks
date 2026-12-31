@@ -234,11 +234,15 @@ excluded, including when legacy debug flags are set. See the
 
 ## API surface
 
-All routes except `/healthz` require `X-API-Key`. `POST /picks` is async (returns 202, poll for completion).
+Business endpoints require `X-API-Key`; `/admin` routes also require
+`X-Admin-API-Key`. Health, version and API documentation are public.
+`POST /picks` is async (returns 202, poll for completion).
 
 | Method | Path | Purpose |
 |--------|------|---------|
 | GET | `/healthz` | Health check + configured providers |
+| POST | `/matches/discover` | Discover matches; a reusable result is scoped to the date, sports, limit, effective timezones, provider and model. |
+| DELETE | `/matches/discover/cache` | Invalidate that same discovery request using its JSON body; validation is the same as for discovery. |
 | POST | `/picks` | Enqueue a pick run (returns `202 {id, status}`) |
 | GET | `/picks` | Paginated history |
 | GET | `/picks/{id}` | Full payload + report |

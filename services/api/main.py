@@ -653,15 +653,24 @@ def _build_run_ledger():
         return InMemoryRunLedger()
 
 
-def _discovery_cache_key(
-    *, date: str, sports: list[str], limit: int, timezone_name: str | None = None,
-    provider: str | None = None, model: str | None = None,
-) -> str:
-    sports_part = ":".join(sorted(sports))
-    tz_part = timezone_name or "utc"
-    provider_part = (provider or os.getenv("COLMILLO_LLM_PROVIDER") or "gemini").strip().lower()
-    model_part = (model or "default").strip().lower()
-    return f"discovery:v2:{date}:{sports_part}:{limit}:{tz_part}:{provider_part}:{model_part}"
+def _discovery_query(payload: MatchDiscoveryRequest) -> tuple[list[str], str]:
+    """Validate reads and invalidations against the same effective discovery inputs."""
+    from match_discovery import (
+        MatchDiscoveryError, nfl_discovery_timezone, resolve_discovery_target, validate_match_discovery_inputs,
+    )
+
+    try:
+        sports = validate_match_discovery_inputs(
+            date_utc=payload.date, sports=payload.sports, limit_per_sport=payload.limit_per_sport,
+        )
+        provider, model = resolve_discovery_target(payload.llm_provider, payload.llm_model)
+    except MatchDiscoveryError as exc:
+        logging.getLogger("colmillo").warning("match_discovery_failed", extra={"stage": "validation"})
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    zones = {sport: nfl_discovery_timezone(payload.timezone) if sport == "nfl" else payload.timezone
+             for sport in sorted(sports)}
+    key = json.dumps([payload.date, zones, payload.limit_per_sport, provider, model], separators=(",", ":"))
+    return sports, "discovery:v3:" + key
 
 
 def _build_match_discovery_client(payload: MatchDiscoveryRequest):
@@ -1392,7 +1401,7 @@ def create_app() -> FastAPI:
         app.add_middleware(
             CORSMiddleware,
             allow_origins=cors_origins,
-            allow_methods=["GET", "POST", "PUT", "OPTIONS"],
+            allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
             allow_headers=["Content-Type", "X-API-Key", "X-Admin-API-Key", "X-Request-Id"],
             allow_credentials=False,
         )
@@ -1515,11 +1524,7 @@ def create_app() -> FastAPI:
         import time as _time
         from datetime import datetime, timedelta, timezone as _dt_tz
 
-        from match_discovery import (
-            MatchDiscoveryError,
-            MatchDiscoveryValidationError,
-            validate_match_discovery_inputs,
-        )
+        from match_discovery import MatchDiscoveryError
 
         logger.info(
             "match_discovery_started",
@@ -1527,24 +1532,7 @@ def create_app() -> FastAPI:
         )
         t0 = _time.perf_counter()
 
-        try:
-            sports = validate_match_discovery_inputs(
-                date_utc=payload.date,
-                sports=payload.sports,
-                limit_per_sport=payload.limit_per_sport,
-            )
-        except MatchDiscoveryValidationError as exc:
-            latency_ms = int((_time.perf_counter() - t0) * 1000)
-            logger.warning(
-                "match_discovery_failed",
-                extra={"error": "; ".join(exc.errors), "latency_ms": latency_ms},
-            )
-            raise HTTPException(status_code=400, detail="; ".join(exc.errors)) from exc
-
-        cache_key = _discovery_cache_key(
-            date=payload.date, sports=sports, limit=payload.limit_per_sport,
-            timezone_name=payload.timezone, provider=payload.llm_provider, model=payload.llm_model,
-        )
+        sports, cache_key = _discovery_query(payload)
         now_iso = datetime.now(_dt_tz.utc).isoformat()
         if not payload.force_refresh:
             cached = catalog_store.get_discovery_cache(cache_key, now=now_iso)
@@ -1616,12 +1604,7 @@ def create_app() -> FastAPI:
 
     @app.delete("/matches/discover/cache")
     def clear_match_discovery_cache(payload: MatchDiscoveryRequest) -> dict[str, bool]:
-        from match_discovery import validate_match_discovery_inputs
-        sports = validate_match_discovery_inputs(date_utc=payload.date, sports=payload.sports, limit_per_sport=payload.limit_per_sport)
-        key = _discovery_cache_key(
-            date=payload.date, sports=sports, limit=payload.limit_per_sport,
-            timezone_name=payload.timezone, provider=payload.llm_provider, model=payload.llm_model,
-        )
+        _, key = _discovery_query(payload)
         discarded = catalog_store.clear_discovery_cache(key)
         return {"discarded": discarded}
 
