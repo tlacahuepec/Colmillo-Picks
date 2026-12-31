@@ -140,7 +140,7 @@ class SoccerCatalogAdapter:
                         ))
             if result.status == ProviderStatus.PARTIAL:
                 missing.append(resource)
-        if not lineups or any(item.status == Confidence.UNKNOWN for item in lineups):
+        if not lineups or any(item.status == Confidence.UNKNOWN or not item.players for item in lineups):
             missing.append("lineups")
         if not injuries and "injuries" not in missing:
             missing.append("injuries")
