@@ -63,6 +63,17 @@ characterization test.
 | VM-09 Single-source line does not claim full agreement | NBA | Scoring inputs | Synthetic | Defect AUD-08 | same |
 | VM-10 Market agreement is per match, not per prop | Soccer | Scoring inputs | Synthetic | Pinned AUD-08 | same |
 | VM-11 LLM-path lines are 90% of the model's projection | Soccer | Fabricated inputs | Synthetic | Pinned AUD-09 | same |
+| VM-12 Identical inputs give identical output | All four | Determinism | Synthetic, NFL test builders | Pass | `test_correctness_audit_scoring_matrix.py` |
+| VM-13 Scores stay within 0–1 and labels respect configured thresholds | Soccer, NBA, MLB | Calibration | Synthetic | Pass | same |
+| VM-14 Confidence is capped at medium and the rationale disclaims probability | NFL | Calibration | NFL test builders | Pass | same |
+| VM-15 An under against over-favourable context scores below its over mirror | Soccer, NBA, MLB | Statistical validity | Synthetic mirrors | Defect AUD-04 | same |
+| VM-15 (control) | NFL | Statistical validity | NFL test builders | Pass | same |
+| VM-16 A zero-edge candidate scores below a real edge | Soccer, NBA, MLB | Statistical validity | Synthetic mirrors | Defect AUD-04 | same |
+| VM-16 (control) | NFL | Statistical validity | NFL test builders | Pass | same |
+| VM-17 A zero-edge candidate is not recommended as a bet | Soccer, NFL | Scoring assumptions | Synthetic, NFL builders | Pass | same |
+| VM-17 | NBA, MLB | Scoring assumptions | Synthetic mirrors | Defect AUD-05 | same |
+| VM-18 Best Today ranks a zero-edge NBA candidate above an NFL pick with edge | Cross-sport | Calibration | Synthetic, NFL builders | Pinned AUD-14 | same |
+| VM-19 The top pick doesn't depend on provider order when scores tie | All prop sports | Determinism | In-memory sport module | Defect AUD-18 | same |
 
 ## Confirmed defects
 
@@ -121,6 +132,55 @@ Evidence:
 Impact: the MLB scoring model is never exercised in production; its picks carry
 no statistical signal.
 
+### AUD-04 — Score and confidence ignore direction and edge (P0, needs a scoring decision)
+
+Owner: pick pipeline (`score_player_props.py`, `basketball_scoring.py`,
+`baseball_scoring.py`).
+
+Each mirror below shares an over-favourable context and differs only in where
+the projection sits against the line:
+
+| Sport | Line | Projections (over / under / even) | Score for all three | Confidence |
+| --- | --- | --- | --- | --- |
+| Soccer passes | 61.5 | 70 / 53 / 61.5 | 0.8168 | high; the under is still a "bet" |
+| NBA points | 25.5 | 30 / 21 / 25.5 | 0.7438 | medium |
+| MLB hits | 0.5 | 0.9 / 0.1 / 0.5 | 0.7173 | medium |
+
+The factors measure opportunity (minutes, role, usage, pace, platoon edge, park,
+weather). All of them favour the over, and the edge (projection minus line)
+never enters the score; soccer uses it only as a no-bet gate. An under is
+therefore justified by over-favourable "top contributing factors", and a
+candidate with no edge at all is labelled as confidently as one with a large
+edge.
+
+The NFL scorer shows the intended shape: it signs the edge by selection, scales
+the production factor by it, and drops candidates without a positive edge.
+Over 200.5 / 230.5 / 250.5 against a 300-yard projection scores 0.870 / 0.763 /
+0.706, and the unsupported unders are excluded.
+
+### AUD-05 — Basketball and baseball ignore their own edge and confidence settings (P1)
+
+Owner: pick pipeline.
+
+`config.basketball_scoring_weights.json` and
+`config.baseball_scoring_weights.json` declare
+`global.directional_edge.min_absolute_edge` (0.15), `min_confidence_for_bet`
+("medium"), `market_freshness.max_odds_age_minutes` (60) and
+`guardrail_thresholds`. Nothing in the basketball or baseball scorers or
+modules reads them. Picks carry no `recommendation`, so a zero-edge
+candidate is emitted as a pick and Best Today's no-bet filter cannot exclude it.
+Soccer honors the same settings.
+
+### AUD-18 — Ties are broken by provider order (P2)
+
+Owner: pick pipeline (`pipeline_runner.py:75-81`, `score_player_props.py`).
+
+Per-match ranking is `sorted(scores, key=score)`, a stable sort with no
+tie-breaker, so equally scored picks keep the provider's player order and
+the top pick changes when the provider lists players differently. Best Today's
+slate ranking already breaks ties deterministically. Ties are common when inputs
+are missing: AUD-02 leaves most MLB factors at their 0.5 default.
+
 ### AUD-06 — Unknown provenance is labelled "official" (P1)
 
 Owner: pick pipeline (`missing_input_enrichment.py:432-441`).
@@ -169,6 +229,24 @@ The recorded feed lists two player IDs (665487 and 592450) under the name
 and the hitter appears twice: 18 picks for 17 distinct players. Real rosters can
 contain players who share a name, so identity should use the provider's player
 ID.
+
+## Policy questions (no change made)
+
+### AUD-14 — Scores and confidence labels are not comparable across sports
+
+Best Today ranks by normalized score, then confidence. A zero-edge NBA
+candidate (0.7438) ranks above an NFL pick with a 49.5-yard edge (0.7062).
+Soccer, NBA and MLB label "high" at a score of 0.76 and "medium" at 0.60, on
+direction-blind scores (AUD-04). NFL caps confidence at "medium". No document
+or test calibrates any label against recorded outcomes. Pinned by a
+characterization test until there is a cross-sport calibration policy.
+
+### AUD-16 — NFL moneyline ignores price
+
+For moneylines, `_game_factors` uses the projected margin as the edge.
+`odds_decimal` only chooses between duplicate offers, so a side scores the same
+whether it is offered at 1.10 or 2.50. The pick rationale disclaims expected
+return, which makes this a documented heuristic rather than a defect.
 
 ## Fixed in this phase
 
