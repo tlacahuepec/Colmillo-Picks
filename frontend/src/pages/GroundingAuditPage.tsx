@@ -23,9 +23,11 @@ import {
 } from "@mui/material";
 import { CheckCircle2, XCircle, Play, Globe, BookOpen } from "../components/Common/icons";
 import { api } from "../api/client";
+import { GroundingAuditResult } from "../api/types";
 import { PageHeader } from "../components/Common/PageHeader";
 import { StatusRegion } from "../components/Common/StatusRegion";
 import { isRecord, loadPageDraft, savePageDraft } from "../state/pageDrafts";
+import { EMPTY_VALUE, formatNumber, formatPercent } from "../utils/format";
 
 type GroundingDraft = { numPlayers: number; numAttempts: number; useBibleStyle: boolean };
 const defaultGroundingDraft = (): GroundingDraft => ({ numPlayers: 3, numAttempts: 2, useBibleStyle: false });
@@ -37,7 +39,7 @@ export const GroundingAuditPage: React.FC = () => {
   const [numAttempts, setNumAttempts] = useState<number>(initialDraft.numAttempts);
   const [useBibleStyle, setUseBibleStyle] = useState<boolean>(initialDraft.useBibleStyle);
   const [running, setRunning] = useState<boolean>(false);
-  const [auditData, setAuditData] = useState<any>(null);
+  const [auditData, setAuditData] = useState<GroundingAuditResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState<string>("");
 
@@ -66,6 +68,10 @@ export const GroundingAuditPage: React.FC = () => {
       setRunning(false);
     }
   };
+
+  const players = auditData?.players ?? [];
+  const sources = auditData?.sources ?? [];
+  const bibleExpected = auditData?.bible_expected ?? [];
 
   return (
     <Box sx={{ display: "flex", flexDirection: "column", gap: 3 }}>
@@ -155,7 +161,7 @@ export const GroundingAuditPage: React.FC = () => {
                   Avg Field-Fill Rate
                 </Typography>
                 <Typography variant="h4" component="p" sx={{ fontWeight: 800, color: "success.main", fontFamily: "monospace", mt: 0.5 }}>
-                  {(auditData.summary.avg_field_fill_rate * 100).toFixed(1)}%
+                  {formatPercent(auditData.summary?.avg_field_fill_rate)}
                 </Typography>
                 <Typography variant="caption" sx={{ color: "text.secondary" }}>
                   Percentage of required scoring fields populated
@@ -169,7 +175,7 @@ export const GroundingAuditPage: React.FC = () => {
                   Avg Source-URL Presence
                 </Typography>
                 <Typography variant="h4" component="p" sx={{ fontWeight: 800, color: "primary.main", fontFamily: "monospace", mt: 0.5 }}>
-                  {(auditData.summary.avg_source_url_presence * 100).toFixed(1)}%
+                  {formatPercent(auditData.summary?.avg_source_url_presence)}
                 </Typography>
                 <Typography variant="caption" sx={{ color: "text.secondary" }}>
                   Grounded web citations attached
@@ -183,7 +189,7 @@ export const GroundingAuditPage: React.FC = () => {
                   Avg Critical-Null Rate
                 </Typography>
                 <Typography variant="h4" component="p" sx={{ fontWeight: 800, color: "warning.main", fontFamily: "monospace", mt: 0.5 }}>
-                  {(auditData.summary.avg_critical_null_rate * 100).toFixed(1)}%
+                  {formatPercent(auditData.summary?.avg_critical_null_rate)}
                 </Typography>
                 <Typography variant="caption" sx={{ color: "text.secondary" }}>
                   Missing critical line or availability metrics
@@ -210,14 +216,14 @@ export const GroundingAuditPage: React.FC = () => {
                   </TableRow>
                 </TableHead>
                 <TableBody>
-                  {auditData.players.map((p: any) => (
+                  {players.map((p) => (
                     <TableRow key={p.player}>
                       <TableCell sx={{ fontWeight: 600 }}>{p.player}</TableCell>
-                      <TableCell sx={{ color: "success.main", fontFamily: "monospace" }}>{(p.fill_rate * 100).toFixed(0)}%</TableCell>
-                      <TableCell sx={{ fontFamily: "monospace" }}>{(p.source_urls_presence * 100).toFixed(0)}%</TableCell>
-                      <TableCell sx={{ fontFamily: "monospace" }}>{p.critical_nulls}</TableCell>
-                      <TableCell sx={{ fontWeight: 700, color: "primary.light" }}>{p.confidence_score}</TableCell>
-                      <TableCell sx={{ fontFamily: "monospace" }}>{p.consistency_cv.toFixed(3)}</TableCell>
+                      <TableCell sx={{ color: "success.main", fontFamily: "monospace" }}>{formatPercent(p.fill_rate, 0)}</TableCell>
+                      <TableCell sx={{ fontFamily: "monospace" }}>{formatPercent(p.source_urls_presence, 0)}</TableCell>
+                      <TableCell sx={{ fontFamily: "monospace" }}>{p.critical_nulls ?? EMPTY_VALUE}</TableCell>
+                      <TableCell sx={{ fontWeight: 700, color: "primary.light" }}>{p.confidence_score ?? EMPTY_VALUE}</TableCell>
+                      <TableCell sx={{ fontFamily: "monospace" }}>{formatNumber(p.consistency_cv, 3)}</TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
@@ -235,7 +241,7 @@ export const GroundingAuditPage: React.FC = () => {
                   <Typography variant="h6" component="h2" sx={{ fontWeight: 700 }}>Grounding Sources Observed</Typography>
                 </Box>
                 <Box component="ul" sx={{ m: 0, p: 0, listStyle: "none", display: "flex", flexDirection: "column", gap: 1 }}>
-                  {auditData.sources.map((s: any) => (
+                  {sources.map((s) => (
                     <Box component="li" key={s.domain} sx={{ display: "flex", justifyContent: "space-between", py: 0.5, borderBottom: "1px solid #1E293B" }}>
                       <Typography variant="body2" sx={{ fontFamily: "monospace" }}>{s.domain}</Typography>
                       <Chip label={`${s.count} hits`} size="small" sx={{ height: 20, fontSize: "0.7rem" }} />
@@ -253,7 +259,7 @@ export const GroundingAuditPage: React.FC = () => {
                   <Typography variant="h6" component="h2" sx={{ fontWeight: 700 }}>Bible Expected Sources Verification</Typography>
                 </Box>
                 <Box component="ul" sx={{ m: 0, p: 0, listStyle: "none", display: "flex", flexDirection: "column", gap: 1 }}>
-                  {auditData.bible_expected.map((b: any) => (
+                  {bibleExpected.map((b) => (
                     <Box component="li" key={b.source} sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", py: 0.5, borderBottom: "1px solid #1E293B" }}>
                       <Typography variant="body2" sx={{ fontFamily: "monospace" }}>{b.source}</Typography>
                       {b.present ? (

@@ -1,28 +1,15 @@
 import React, { useState, useEffect, useRef } from "react";
-import {
-  Box,
-  AppBar,
-  Toolbar,
-  Typography,
-  Tabs,
-  Tab,
-  Button,
-  Chip,
-  Dialog,
-  DialogTitle,
-  DialogContent,
-  DialogActions,
-  TextField,
-  IconButton,
-  Tooltip,
-} from "@mui/material";
+import { Box, AppBar, Toolbar, Typography, Tabs, Tab, Chip, IconButton, Tooltip, CircularProgress } from "@mui/material";
 import type { LucideProps } from "lucide-react";
-import { Sparkles, Target, History, Activity, Database, Search, Settings, ShieldCheck } from "../Common/icons";
+import { Sparkles, Target, History, Activity, Database, Search, Settings, ShieldCheck, Key, WifiOff } from "../Common/icons";
 import { visuallyHidden } from "../Common/visuallyHidden";
 import { api } from "../../api/client";
+import { isAuthError } from "../../api/errors";
 import { NAV_ITEMS, type TabType } from "../../navigation";
-import { clearAllPageDrafts } from "../../state/pageDrafts";
+import { formatPercent } from "../../utils/format";
+import { SettingsDialog } from "./SettingsDialog";
 
+const HEALTH_CHECK_INTERVAL_MS = 60_000;
 const MAIN_CONTENT_ID = "main-content";
 const TABPANEL_ID = "main-tabpanel";
 
@@ -35,6 +22,46 @@ const NAV_ICONS: Record<TabType, React.FC<LucideProps>> = {
   catalog: Database,
 };
 
+type ApiStatus = "checking" | "online" | "offline" | "unauthorized";
+
+const STATUS_PRESENTATION: Record<ApiStatus, { label: string; color: string; border: string; background: string }> = {
+  checking: { label: "Checking API…", color: "text.secondary", border: "rgba(148, 163, 184, 0.4)", background: "rgba(148, 163, 184, 0.08)" },
+  online: { label: "API Optimal", color: "success.main", border: "rgba(16, 185, 129, 0.4)", background: "rgba(16, 185, 129, 0.08)" },
+  offline: { label: "API Offline", color: "error.main", border: "rgba(244, 63, 94, 0.4)", background: "rgba(244, 63, 94, 0.08)" },
+  unauthorized: { label: "API key rejected", color: "warning.main", border: "rgba(245, 158, 11, 0.4)", background: "rgba(245, 158, 11, 0.08)" },
+};
+
+const STATUS_ICONS: Record<ApiStatus, React.ReactElement> = {
+  checking: <CircularProgress size={12} color="inherit" aria-hidden="true" />,
+  online: <ShieldCheck size={14} />,
+  offline: <WifiOff size={14} />,
+  unauthorized: <Key size={14} />,
+};
+
+/** The status is announced politely when it changes; a rejected key becomes a shortcut to the settings. */
+const ApiStatusChip: React.FC<{ status: ApiStatus; onOpenSettings: () => void }> = ({ status, onOpenSettings }) => {
+  const presentation = STATUS_PRESENTATION[status];
+  return (
+    <Box role="status">
+      <Chip
+        icon={STATUS_ICONS[status]}
+        label={presentation.label}
+        size="small"
+        variant="outlined"
+        onClick={status === "unauthorized" ? onOpenSettings : undefined}
+        sx={{
+          borderColor: presentation.border,
+          color: presentation.color,
+          bgcolor: presentation.background,
+          fontSize: "0.75rem",
+          fontFamily: "monospace",
+          "& .MuiChip-icon": { color: "inherit" },
+        }}
+      />
+    </Box>
+  );
+};
+
 interface AppShellProps {
   currentTab: string;
   onTabChange: (newTab: string) => void;
@@ -43,43 +70,56 @@ interface AppShellProps {
 
 export const AppShell: React.FC<AppShellProps> = ({ currentTab, onTabChange, children }) => {
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [apiKey, setApiKey] = useState(localStorage.getItem("COLMILLO_API_KEY") || "");
-  const [apiUrl, setApiUrl] = useState(localStorage.getItem("COLMILLO_API_URL") || "");
-  const [healthStatus, setHealthStatus] = useState<string>("checking");
+  const [healthy, setHealthy] = useState<boolean | null>(null);
+  const [authRejected, setAuthRejected] = useState(false);
   const [hitRate, setHitRate] = useState<number | null>(null);
-  const [decidedCount, setDecidedCount] = useState<number>(0);
   const mainRef = useRef<HTMLElement>(null);
 
+  // The health endpoint is cheap and needs no credentials, so it is re-checked regularly and whenever
+  // the browser's connectivity changes; otherwise a dropped connection would never show up here.
   useEffect(() => {
-    api.getHealth()
-      .then(() => setHealthStatus("healthy"))
-      .catch(() => setHealthStatus("offline"));
+    let cancelled = false;
+    const check = () => {
+      api.getHealth().then(
+        () => !cancelled && setHealthy(true),
+        () => !cancelled && setHealthy(false)
+      );
+    };
+    const markOffline = () => setHealthy(false);
 
-    api.getHitRate()
-      .then((res) => {
-        if (typeof res.hit_rate === "number") {
-          setHitRate(res.hit_rate);
-          setDecidedCount(res.decided || 0);
-        }
-      })
-      .catch(() => setHitRate(null));
+    check();
+    const timer = window.setInterval(check, HEALTH_CHECK_INTERVAL_MS);
+    window.addEventListener("online", check);
+    window.addEventListener("offline", markOffline);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener("online", check);
+      window.removeEventListener("offline", markOffline);
+    };
+  }, []);
+
+  // Refreshed on navigation so a grade recorded on another page is reflected here.
+  useEffect(() => {
+    let cancelled = false;
+    api.getHitRate().then(
+      (res) => {
+        if (cancelled) return;
+        setAuthRejected(false);
+        setHitRate(typeof res.hit_rate === "number" ? res.hit_rate : null);
+      },
+      (error) => {
+        if (cancelled) return;
+        setHitRate(null);
+        setAuthRejected(isAuthError(error));
+      }
+    );
+    return () => {
+      cancelled = true;
+    };
   }, [currentTab]);
 
-  const handleSaveSettings = () => {
-    localStorage.setItem("COLMILLO_API_KEY", apiKey);
-    if (apiUrl) {
-      localStorage.setItem("COLMILLO_API_URL", apiUrl);
-    } else {
-      localStorage.removeItem("COLMILLO_API_URL");
-    }
-    setSettingsOpen(false);
-    window.location.reload();
-  };
-
-  const handleClearDrafts = () => {
-    clearAllPageDrafts();
-    window.location.reload();
-  };
+  const status: ApiStatus = healthy === null ? "checking" : !healthy ? "offline" : authRejected ? "unauthorized" : "online";
 
   // A real hash link would trigger the hash router, so the skip link only moves focus.
   const skipToMain = (event: React.MouseEvent) => {
@@ -200,27 +240,19 @@ export const AppShell: React.FC<AppShellProps> = ({ currentTab, onTabChange, chi
           </Box>
 
           {/* Quick Telemetry & Settings */}
-          <Box sx={{ display: "flex", alignItems: "center", gap: 2, ml: "auto" }}>
-            <Box sx={{ display: { xs: "none", lg: "flex" }, alignItems: "center", gap: 1.5 }}>
-              <Chip
-                icon={<ShieldCheck size={14} color="#10B981" />}
-                label={healthStatus === "healthy" ? "API Optimal" : "API Offline"}
-                size="small"
-                variant="outlined"
-                sx={{
-                  borderColor: healthStatus === "healthy" ? "rgba(16, 185, 129, 0.4)" : "rgba(244, 63, 94, 0.4)",
-                  color: healthStatus === "healthy" ? "success.main" : "error.main",
-                  bgcolor: healthStatus === "healthy" ? "rgba(16, 185, 129, 0.08)" : "rgba(244, 63, 94, 0.08)",
-                  fontSize: "0.75rem",
-                  fontFamily: "monospace",
-                }}
-              />
-              <Chip
-                label={hitRate !== null ? `${(hitRate * 100).toFixed(1)}% Win Rate` : "No graded picks"}
-                size="small"
-                sx={{ bgcolor: "rgba(6, 182, 212, 0.1)", color: "primary.main", fontWeight: 700, fontFamily: "monospace" }}
-              />
-            </Box>
+          <Box sx={{ display: "flex", alignItems: "center", gap: 1.5, ml: "auto" }}>
+            <ApiStatusChip status={status} onOpenSettings={() => setSettingsOpen(true)} />
+            <Chip
+              label={hitRate !== null ? `${formatPercent(hitRate, 1)} Win Rate` : "No graded picks"}
+              size="small"
+              sx={{
+                display: { xs: "none", md: "inline-flex" },
+                bgcolor: "rgba(6, 182, 212, 0.1)",
+                color: "primary.main",
+                fontWeight: 700,
+                fontFamily: "monospace",
+              }}
+            />
             <Tooltip title="Configure API Credentials">
               <IconButton onClick={() => setSettingsOpen(true)} sx={{ color: "text.secondary", "&:hover": { color: "text.primary" } }}>
                 <Settings size={20} />
@@ -242,40 +274,7 @@ export const AppShell: React.FC<AppShellProps> = ({ currentTab, onTabChange, chi
         </div>
       </Box>
 
-      {/* Settings Dialog */}
-      <Dialog open={settingsOpen} onClose={() => setSettingsOpen(false)} PaperProps={{ sx: { bgcolor: "#0D1322", p: 1, minWidth: 400 } }}>
-        <DialogTitle sx={{ fontWeight: 700 }}>Connection Settings</DialogTitle>
-        <DialogContent>
-          <Typography variant="body2" sx={{ mb: 2, color: "text.secondary" }}>
-            Configure your local Colmillo-Picks API credentials:
-          </Typography>
-          <TextField
-            fullWidth
-            label="API Base URL"
-            value={apiUrl}
-            onChange={(e) => setApiUrl(e.target.value)}
-            placeholder="e.g. http://localhost:8000 (leave empty for default proxy)"
-            variant="outlined"
-            margin="dense"
-            helperText="Direct API endpoint. Defaults to relative proxy /"
-            sx={{ mb: 2 }}
-          />
-          <TextField
-            fullWidth
-            label="API Key (X-API-Key)"
-            value={apiKey}
-            onChange={(e) => setApiKey(e.target.value)}
-            placeholder="e.g. dev-key"
-            variant="outlined"
-            margin="dense"
-          />
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={handleClearDrafts} color="warning">Clear saved drafts</Button>
-          <Button onClick={() => setSettingsOpen(false)} color="inherit">Cancel</Button>
-          <Button onClick={handleSaveSettings} variant="contained" color="primary">Save & Reconnect</Button>
-        </DialogActions>
-      </Dialog>
+      <SettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} />
     </Box>
   );
 };

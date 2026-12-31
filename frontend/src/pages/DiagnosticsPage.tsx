@@ -37,6 +37,8 @@ import { DiagnosticCompleteness, DiagnosticEvent, DiagnosticOperation } from "..
 import { JsonBlock } from "../components/Common/JsonBlock";
 import { PageHeader } from "../components/Common/PageHeader";
 import { isRecord, loadPageDraft, savePageDraft } from "../state/pageDrafts";
+import { formatDateTime, formatDuration, formatTime } from "../utils/format";
+import { saveBlob } from "../utils/download";
 
 export function getNextAction(operation: DiagnosticOperation): string {
   const code = (operation.metadata || {}).error_code;
@@ -135,7 +137,12 @@ export const DiagnosticsPage: React.FC<DiagnosticsPageProps> = ({ initialOperati
   const [adminOpen, setAdminOpen] = useState<boolean>(false);
   const [adminKey, setAdminKey] = useState<string>("");
   const [isAdminUnlocked, setIsAdminUnlocked] = useState<boolean>(false);
+  const [loadingMore, setLoadingMore] = useState<boolean>(false);
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
+  const [downloading, setDownloading] = useState<boolean>(false);
+  const [downloadNotice, setDownloadNotice] = useState<{ severity: "info" | "error"; message: string } | null>(null);
   const detailRequestRef = useRef(0);
+  const listRequestRef = useRef(0);
 
   useEffect(() => {
     savePageDraft("diagnostics", { operationQuery, sportFilter, outcomeFilter, serviceFilter, selectedOperationId });
@@ -165,6 +172,8 @@ export const DiagnosticsPage: React.FC<DiagnosticsPageProps> = ({ initialOperati
     setSelectedOperationId(op.operation_id);
     setSelectedCompleteness(null);
     setDetailError(null);
+    setLoadMoreError(null);
+    setDownloadNotice(null);
     setChildOperations([]);
     setChildrenHasMore(false);
     setEventsHasMore(false);
@@ -199,6 +208,8 @@ export const DiagnosticsPage: React.FC<DiagnosticsPageProps> = ({ initialOperati
   };
 
   const loadDiagnostics = async (overrideQuery?: string, offset = 0) => {
+    // Filters can change faster than the API answers; only the newest request may update the table.
+    const requestId = ++listRequestRef.current;
     setLoading(true);
     setError(null);
     const queryToUse = overrideQuery !== undefined ? overrideQuery : operationQuery;
@@ -211,6 +222,7 @@ export const DiagnosticsPage: React.FC<DiagnosticsPageProps> = ({ initialOperati
         limit: 20,
         offset,
       });
+      if (listRequestRef.current !== requestId) return;
       const items = res.items || [];
       setOperations((previous) => offset === 0 ? items : [...previous, ...items]);
       setOperationsHasMore(Boolean(res.has_more));
@@ -225,11 +237,12 @@ export const DiagnosticsPage: React.FC<DiagnosticsPageProps> = ({ initialOperati
         setEventsHasMore(false);
       }
     } catch (err: any) {
+      if (listRequestRef.current !== requestId) return;
       setError(err.message || "Failed to load diagnostic telemetry");
       setOperations([]);
       setSelectedOp(null);
     } finally {
-      setLoading(false);
+      if (listRequestRef.current === requestId) setLoading(false);
     }
   };
 
@@ -244,49 +257,72 @@ export const DiagnosticsPage: React.FC<DiagnosticsPageProps> = ({ initialOperati
 
   const loadMoreChildren = async () => {
     if (!selectedOp) return;
-    const children = await api.listDiagnostics({
-      parent_operation_id: selectedOp.operation_id,
-      limit: 20,
-      offset: childOperations.length,
-    });
-    setChildOperations((previous) => [...previous, ...(children.items || [])]);
-    setChildrenHasMore(Boolean(children.has_more));
+    setLoadingMore(true);
+    setLoadMoreError(null);
+    try {
+      const children = await api.listDiagnostics({
+        parent_operation_id: selectedOp.operation_id,
+        limit: 20,
+        offset: childOperations.length,
+      });
+      setChildOperations((previous) => [...previous, ...(children.items || [])]);
+      setChildrenHasMore(Boolean(children.has_more));
+    } catch (err: any) {
+      setLoadMoreError(`Could not load more child operations: ${err?.message || "unknown error"}`);
+    } finally {
+      setLoadingMore(false);
+    }
   };
 
   const loadMoreEvents = async () => {
     if (!selectedOp) return;
-    const events = await api.getDiagnosticEvents(selectedOp.operation_id, {
-      limit: 100,
-      offset: selectedOp.events?.length || 0,
-    });
-    setSelectedOp((previous) => previous && previous.operation_id === selectedOp.operation_id
-      ? { ...previous, events: [...(previous.events || []), ...(events.items || [])] }
-      : previous);
-    setSelectedCompleteness(events.completeness);
-    setEventsHasMore(Boolean(events.completeness?.has_more));
+    setLoadingMore(true);
+    setLoadMoreError(null);
+    try {
+      const events = await api.getDiagnosticEvents(selectedOp.operation_id, {
+        limit: 100,
+        offset: selectedOp.events?.length || 0,
+      });
+      setSelectedOp((previous) => previous && previous.operation_id === selectedOp.operation_id
+        ? { ...previous, events: [...(previous.events || []), ...(events.items || [])] }
+        : previous);
+      setSelectedCompleteness(events.completeness);
+      setEventsHasMore(Boolean(events.completeness?.has_more));
+    } catch (err: any) {
+      setLoadMoreError(`Could not load more events: ${err?.message || "unknown error"}`);
+    } finally {
+      setLoadingMore(false);
+    }
   };
 
   const handleDownloadReport = async () => {
-    if (selectedOp?.operation_id) {
-      try {
-        const zipBlob = await api.exportDiagnostic(selectedOp.operation_id);
-        const url = URL.createObjectURL(zipBlob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = `diagnostic-${selectedOp.operation_id}.zip`;
-        a.click();
-        return;
-      } catch {
-        // Fall back to JSON report if export failed
+    setDownloading(true);
+    setDownloadNotice(null);
+    try {
+      if (selectedOp?.operation_id) {
+        try {
+          saveBlob(await api.exportDiagnostic(selectedOp.operation_id), `diagnostic-${selectedOp.operation_id}.zip`);
+          return;
+        } catch {
+          // Fall back to the JSON summary below, and tell the user that is what they received.
+        }
       }
+      const json = JSON.stringify(selectedOp || operations, null, 2);
+      saveBlob(new Blob([json], { type: "application/json" }), `sanitized-diagnostic-report-${selectedOp?.operation_id || "full"}.json`);
+      setDownloadNotice({ severity: "info", message: "The ZIP export was unavailable, so a JSON summary was downloaded instead." });
+    } catch {
+      setDownloadNotice({ severity: "error", message: "The report could not be downloaded. Please try again." });
+    } finally {
+      setDownloading(false);
     }
-    const json = JSON.stringify(selectedOp || operations, null, 2);
-    const blob = new Blob([json], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `sanitized-diagnostic-report-${selectedOp?.operation_id || "full"}.json`;
-    a.click();
+  };
+
+  const handleAdminUnlock = (event: React.FormEvent) => {
+    event.preventDefault();
+    if (adminKey) {
+      setIsAdminUnlocked(true);
+      setAdminOpen(false);
+    }
   };
 
   const avgLatency = operations.length > 0
@@ -447,7 +483,7 @@ export const DiagnosticsPage: React.FC<DiagnosticsPageProps> = ({ initialOperati
                         <Chip label={(op.sport || "ALL").toUpperCase()} size="small" sx={{ height: 20, fontSize: "0.68rem" }} />
                       </TableCell>
                       <TableCell sx={{ fontFamily: "monospace", fontSize: "0.78rem" }}>
-                        {op.duration_ms ? `${op.duration_ms} ms` : "—"}
+                        {formatDuration(op.duration_ms)}
                       </TableCell>
                       <TableCell>
                         <Chip
@@ -498,7 +534,8 @@ export const DiagnosticsPage: React.FC<DiagnosticsPageProps> = ({ initialOperati
                     size="small"
                     color="primary"
                     onClick={handleDownloadReport}
-                    startIcon={<Download size={14} />}
+                    disabled={downloading}
+                    startIcon={downloading ? <CircularProgress size={14} color="inherit" aria-hidden="true" /> : <Download size={14} />}
                   >
                     Sanitized Report
                   </Button>
@@ -516,6 +553,18 @@ export const DiagnosticsPage: React.FC<DiagnosticsPageProps> = ({ initialOperati
                   </Alert>
                 )}
 
+                {downloadNotice && (
+                  <Alert severity={downloadNotice.severity} sx={{ mb: 1.5 }} onClose={() => setDownloadNotice(null)}>
+                    {downloadNotice.message}
+                  </Alert>
+                )}
+
+                {loadMoreError && (
+                  <Alert severity="warning" sx={{ mb: 1.5 }} onClose={() => setLoadMoreError(null)}>
+                    {loadMoreError}
+                  </Alert>
+                )}
+
                 {childOperations.length > 0 && (
                   <Box sx={{ mb: 1.5 }}>
                     <Typography variant="caption" sx={{ color: "text.secondary", display: "block", mb: 0.5 }}>
@@ -528,15 +577,15 @@ export const DiagnosticsPage: React.FC<DiagnosticsPageProps> = ({ initialOperati
                         </Button>
                       ))}
                     </Box>
-                    {childrenHasMore && <Button size="small" sx={{ mt: 0.75 }} onClick={() => void loadMoreChildren()}>Load more child operations</Button>}
+                    {childrenHasMore && <Button size="small" sx={{ mt: 0.75 }} disabled={loadingMore} onClick={() => void loadMoreChildren()}>Load more child operations</Button>}
                   </Box>
                 )}
 
                 <Box sx={{ display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: 1, fontSize: "0.85rem", mb: 2 }}>
                   <div><span style={{ color: "#94A3B8" }}>Service:</span> <strong>{selectedOp.service}</strong></div>
                   <div><span style={{ color: "#94A3B8" }}>Sport:</span> <strong>{(selectedOp.sport || "unknown").toUpperCase()}</strong></div>
-                  <div><span style={{ color: "#94A3B8" }}>Duration:</span> <strong>{selectedOp.duration_ms} ms</strong></div>
-                  <div><span style={{ color: "#94A3B8" }}>Started:</span> {new Date(selectedOp.started_at).toLocaleTimeString()}</div>
+                  <div><span style={{ color: "#94A3B8" }}>Duration:</span> <strong>{formatDuration(selectedOp.duration_ms)}</strong></div>
+                  <div><span style={{ color: "#94A3B8" }}>Started:</span> {formatDateTime(selectedOp.started_at)}</div>
                   <div><span style={{ color: "#94A3B8" }}>Outcome:</span> <strong style={{ color: selectedOp.outcome === "success" ? "#10B981" : "#F43F5E" }}>{selectedOp.outcome}</strong></div>
                 </Box>
 
@@ -579,11 +628,13 @@ export const DiagnosticsPage: React.FC<DiagnosticsPageProps> = ({ initialOperati
                               sx={{ height: 20, fontSize: "0.65rem" }}
                             />
                           )}
-                          <Chip label={`${ev.duration_ms || 3} ms`} size="small" sx={{ height: 20, fontSize: "0.7rem", fontFamily: "monospace" }} />
+                          {ev.duration_ms != null && (
+                            <Chip label={formatDuration(ev.duration_ms)} size="small" sx={{ height: 20, fontSize: "0.7rem", fontFamily: "monospace" }} />
+                          )}
                         </Box>
                       </Box>
                       <Typography variant="caption" sx={{ color: "text.secondary", display: "block" }}>
-                        Event: {ev.event} • Level: {ev.level} • {diagnosticEventTime(ev) ? new Date(diagnosticEventTime(ev)!).toLocaleTimeString() : "Time unavailable"}
+                        Event: {ev.event} • Level: {ev.level} • {formatTime(diagnosticEventTime(ev), "Time unavailable")}
                       </Typography>
                       {ev.metadata?.error_code && (
                         <Typography variant="caption" sx={{ color: "error.light", display: "block", mt: 0.3 }}>
@@ -603,7 +654,7 @@ export const DiagnosticsPage: React.FC<DiagnosticsPageProps> = ({ initialOperati
                     No discrete events recorded for this operation.
                   </Typography>
                 )}
-                {eventsHasMore && <Button size="small" sx={{ mt: 1.5 }} onClick={() => void loadMoreEvents()}>Load more retained events</Button>}
+                {eventsHasMore && <Button size="small" sx={{ mt: 1.5 }} disabled={loadingMore} onClick={() => void loadMoreEvents()}>Load more retained events</Button>}
               </Card>
 
               {/* Admin Unlocked Technical Stack Trace (If unlocked) */}
@@ -634,27 +685,21 @@ export const DiagnosticsPage: React.FC<DiagnosticsPageProps> = ({ initialOperati
           <Typography variant="body2" sx={{ color: "text.secondary", mb: 2 }}>
             Provide the system admin key (<code>COLMILLO_ADMIN_API_KEY</code>) to view unredacted exceptions, stack traces, and internal worker IDs.
           </Typography>
-          <TextField
-            autoFocus
-            fullWidth
-            type="password"
-            label="Admin API Key"
-            value={adminKey}
-            onChange={(e) => setAdminKey(e.target.value)}
-          />
+          <Box component="form" id="admin-unlock-form" onSubmit={handleAdminUnlock}>
+            <TextField
+              autoFocus
+              fullWidth
+              type="password"
+              label="Admin API Key"
+              value={adminKey}
+              onChange={(e) => setAdminKey(e.target.value)}
+              slotProps={{ htmlInput: { autoComplete: "off" } }}
+            />
+          </Box>
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setAdminOpen(false)}>Cancel</Button>
-          <Button
-            variant="contained"
-            color="secondary"
-            onClick={() => {
-              if (adminKey) {
-                setIsAdminUnlocked(true);
-                setAdminOpen(false);
-              }
-            }}
-          >
+          <Button type="submit" form="admin-unlock-form" variant="contained" color="secondary">
             Unlock
           </Button>
         </DialogActions>

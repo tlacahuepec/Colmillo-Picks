@@ -42,22 +42,10 @@ import { SelectableList, SelectableListItem } from "../components/Common/Selecta
 import { StatusRegion } from "../components/Common/StatusRegion";
 import { DEFAULT_TIMEZONE, isRecord, loadPageDraft, localDay, savePageDraft } from "../state/pageDrafts";
 import { runState } from "../state/runStatus";
+import { formatDateTime, formatDuration } from "../utils/format";
 
-function formatKickoffLocal(kickoffUtc?: string | null): string {
-  if (!kickoffUtc) return "—";
-  try {
-    const dt = new Date(kickoffUtc);
-    return dt.toLocaleString(undefined, {
-      month: "short",
-      day: "numeric",
-      hour: "numeric",
-      minute: "2-digit",
-      hour12: true,
-    });
-  } catch {
-    return kickoffUtc;
-  }
-}
+const NO_CHECKABLE_CANDIDATES_MESSAGE =
+  "Only player props with a line can be checked for availability, and this slate has none.";
 
 function describeFinishedSlate(detail: SlateDetail): string {
   if (detail.status === "failed") return "Slate failed. See the error details below.";
@@ -281,6 +269,7 @@ export const BestTodayPage: React.FC<BestTodayPageProps> = ({ onNavigateToDiagno
 
     const candidatesPayload = buildAvailabilityBatchPayload(slateDetail.candidates);
     if (candidatesPayload.length === 0) {
+      setAvailError(NO_CHECKABLE_CANDIDATES_MESSAGE);
       setCheckingAvail(false);
       return;
     }
@@ -488,7 +477,7 @@ export const BestTodayPage: React.FC<BestTodayPageProps> = ({ onNavigateToDiagno
                       />
                       {s.latency_ms != null && (
                         <Typography variant="caption" sx={{ color: "text.secondary" }}>
-                          {s.latency_ms}ms
+                          {formatDuration(s.latency_ms)}
                         </Typography>
                       )}
                     </Box>
@@ -615,11 +604,11 @@ export const BestTodayPage: React.FC<BestTodayPageProps> = ({ onNavigateToDiagno
                   <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "repeat(3, 1fr)" }, gap: 2, mb: 2 }}>
                     <Box sx={{ p: 1.5, bgcolor: "rgba(0,0,0,0.2)", borderRadius: "6px", textAlign: "center" }}>
                       <Typography variant="caption" sx={{ color: "text.secondary" }}>Total Latency</Typography>
-                      <Typography variant="h6" component="p" sx={{ fontWeight: 700 }}>{slateDetail.latency_ms ?? "—"} ms</Typography>
+                      <Typography variant="h6" component="p" sx={{ fontWeight: 700 }}>{formatDuration(slateDetail.latency_ms)}</Typography>
                     </Box>
                     <Box sx={{ p: 1.5, bgcolor: "rgba(0,0,0,0.2)", borderRadius: "6px", textAlign: "center" }}>
                       <Typography variant="caption" sx={{ color: "text.secondary" }}>Discovery Latency</Typography>
-                      <Typography variant="h6" component="p" sx={{ fontWeight: 700 }}>{slateDetail.discovery_latency_ms ?? "—"} ms</Typography>
+                      <Typography variant="h6" component="p" sx={{ fontWeight: 700 }}>{formatDuration(slateDetail.discovery_latency_ms)}</Typography>
                     </Box>
                     <Box sx={{ p: 1.5, bgcolor: "rgba(0,0,0,0.2)", borderRadius: "6px", textAlign: "center" }}>
                       <Typography variant="caption" sx={{ color: "text.secondary" }}>Matches</Typography>
@@ -704,7 +693,7 @@ export const BestTodayPage: React.FC<BestTodayPageProps> = ({ onNavigateToDiagno
                           sx={{ p: 1.5, bgcolor: "rgba(0,0,0,0.2)", border: "1px solid rgba(255,255,255,0.05)", borderRadius: "6px" }}
                         >
                           <Typography variant="body2" sx={{ fontFamily: "monospace", fontSize: "0.8rem" }}>
-                            [{r.sport}] {r.home_team} vs {r.away_team} — {r.status}, {r.pick_count} picks ({r.latency_ms}ms)
+                            [{r.sport}] {r.home_team} vs {r.away_team} — {r.status}, {r.pick_count} picks ({formatDuration(r.latency_ms)})
                           </Typography>
                           {r.error_message && (
                             <Typography variant="caption" sx={{ color: "error.main", display: "block", mt: 0.5 }}>

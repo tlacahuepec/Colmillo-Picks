@@ -18,26 +18,11 @@ import {
   ExternalLink,
 } from "../Common/icons";
 import { AvailabilityBadge, SlateRankedCandidate } from "../../api/types";
+import { formatDateTime } from "../../utils/format";
 
 export interface SlateCandidateCardProps {
   candidate: SlateRankedCandidate;
   badge?: AvailabilityBadge;
-}
-
-function formatKickoffLocal(kickoffUtc?: string | null): string {
-  if (!kickoffUtc) return "—";
-  try {
-    const dt = new Date(kickoffUtc);
-    return dt.toLocaleString(undefined, {
-      month: "short",
-      day: "numeric",
-      hour: "numeric",
-      minute: "2-digit",
-      hour12: true,
-    });
-  } catch {
-    return kickoffUtc;
-  }
 }
 
 function confidenceColor(conf: string | number): "success" | "warning" | "error" | "default" {
@@ -54,7 +39,7 @@ export const SlateCandidateCard: React.FC<SlateCandidateCardProps> = ({ candidat
 
   const home = candidate.source_match?.home_team;
   const away = candidate.source_match?.away_team;
-  const kickoff = formatKickoffLocal(candidate.source_match?.kickoff_utc);
+  const kickoff = formatDateTime(candidate.source_match?.kickoff_utc);
   const matchStr = home && away ? `${home} vs ${away} — ${kickoff}` : "";
 
   // Availability badge classification

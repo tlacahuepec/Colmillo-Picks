@@ -6,23 +6,19 @@ import { BestTodayPage } from "./pages/BestTodayPage";
 import { GroundingAuditPage } from "./pages/GroundingAuditPage";
 import { DiagnosticsPage } from "./pages/DiagnosticsPage";
 import { CatalogPage } from "./pages/CatalogPage";
-import { NAV_ITEMS } from "./navigation";
-
-const VALID_TABS = ["generate", "history", "slate", "grounding", "diagnostics", "catalog"] as const;
-type TabType = (typeof VALID_TABS)[number];
-
-function currentLocation() {
-  const [tab, query = ""] = window.location.hash.replace("#", "").split("?");
-  return { tab: VALID_TABS.includes(tab as TabType) ? (tab as TabType) : "generate", operationId: new URLSearchParams(query).get("operation") || undefined };
-}
+import { ErrorBoundary } from "./components/Common/ErrorBoundary";
+import { NAV_ITEMS, isTab, parseLocationHash, type TabType } from "./navigation";
+import { reportUiError } from "./utils/reportError";
 
 export const App: React.FC = () => {
-  const [currentTab, setCurrentTab] = useState<TabType>(() => currentLocation().tab);
-  const [targetDiagnosticOpId, setTargetDiagnosticOpId] = useState<string | undefined>(() => currentLocation().operationId);
+  const [currentTab, setCurrentTab] = useState<TabType>(() => parseLocationHash(window.location.hash).tab);
+  const [targetDiagnosticOpId, setTargetDiagnosticOpId] = useState<string | undefined>(
+    () => parseLocationHash(window.location.hash).operationId
+  );
 
   useEffect(() => {
     const handleHashChange = () => {
-      const location = currentLocation();
+      const location = parseLocationHash(window.location.hash);
       setCurrentTab(location.tab);
       setTargetDiagnosticOpId(location.operationId);
     };
@@ -31,8 +27,8 @@ export const App: React.FC = () => {
   }, []);
 
   const handleTabChange = (newTab: string) => {
-    if (VALID_TABS.includes(newTab as TabType)) {
-      setCurrentTab(newTab as TabType);
+    if (isTab(newTab)) {
+      setCurrentTab(newTab);
       window.location.hash = newTab;
     }
   };
@@ -57,8 +53,6 @@ export const App: React.FC = () => {
         return <DiagnosticsPage initialOperationId={targetDiagnosticOpId} />;
       case "catalog":
         return <CatalogPage />;
-      default:
-        return <GeneratePage onNavigateToDiagnostics={navigateToDiagnostics} />;
     }
   };
 
@@ -68,7 +62,9 @@ export const App: React.FC = () => {
     <AppShell currentTab={currentTab} onTabChange={handleTabChange}>
       {/* React 19 hoists this into <head>, so each page is distinguishable in tabs, history and screen readers. */}
       <title>{`${pageLabel} · Colmillo-Picks`}</title>
-      {renderPage()}
+      <ErrorBoundary label={pageLabel} resetKeys={[currentTab]} onError={reportUiError}>
+        {renderPage()}
+      </ErrorBoundary>
     </AppShell>
   );
 };

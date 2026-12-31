@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   Box,
   Grid,
@@ -27,10 +27,20 @@ import {
 } from "@mui/material";
 import { Database, ShieldCheck } from "../components/Common/icons";
 import { api } from "../api/client";
-import { CatalogCanonicalRef, CatalogEventItem, CatalogHealthSummary, CatalogSnapshotItem, CatalogSportSetting } from "../api/types";
+import { CatalogCanonicalRef, CatalogEventItem, CatalogHealthSummary, CatalogRefreshJob, CatalogSnapshotItem, CatalogSportSetting } from "../api/types";
 import { PageHeader } from "../components/Common/PageHeader";
 import { visuallyHidden } from "../components/Common/visuallyHidden";
 import { isRecord, loadPageDraft, savePageDraft } from "../state/pageDrafts";
+import { formatDateTime } from "../utils/format";
+
+const JOB_POLL_INTERVAL_MS = 1000;
+/** Refreshes call several providers; past this the job is left to finish in the background. */
+const JOB_MAX_WAIT_MS = 10 * 60 * 1000;
+/** A single dropped request must not abandon a refresh that is still running. */
+const JOB_MAX_CONSECUTIVE_FAILURES = 3;
+const TERMINAL_JOB_STATES: ReadonlySet<string> = new Set(["success", "partial", "failed", "interrupted"]);
+
+const sleep = (milliseconds: number) => new Promise<void>((resolve) => window.setTimeout(resolve, milliseconds));
 
 const teamName = (team?: CatalogCanonicalRef) => team?.display_name || team?.canonical_id || "";
 const matchupLabel = (event: CatalogEventItem) =>
@@ -46,6 +56,7 @@ export const CatalogPage: React.FC = () => {
   const [health, setHealth] = useState<CatalogHealthSummary | null>(null);
   const [selectedSnapshot, setSelectedSnapshot] = useState<CatalogSnapshotItem | null>(null);
   const [snapshotModalOpen, setSnapshotModalOpen] = useState<boolean>(false);
+  const [loadingSnapshotId, setLoadingSnapshotId] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [snapshotError, setSnapshotError] = useState<string | null>(null);
@@ -54,6 +65,16 @@ export const CatalogPage: React.FC = () => {
   const [sportSettings, setSportSettings] = useState<CatalogSportSetting[]>([]);
   const [newSport, setNewSport] = useState<string>(initialDraft.newSport);
   const [savingSport, setSavingSport] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const loadRequestRef = useRef(0);
+
+  // Leaving the page must stop a refresh from polling forever in the background.
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     savePageDraft("catalog", { sportFilter, newSport });
@@ -64,6 +85,8 @@ export const CatalogPage: React.FC = () => {
   }, [sportFilter]);
 
   const loadCatalogData = async () => {
+    // Responses can arrive out of order when the filter changes quickly; only the latest may update the page.
+    const requestId = ++loadRequestRef.current;
     setLoading(true);
     setError(null);
     try {
@@ -71,15 +94,17 @@ export const CatalogPage: React.FC = () => {
         api.listCatalogEvents({ sport: sportFilter !== "all" ? sportFilter : undefined }),
         api.listCatalogSettings(),
       ]);
+      if (loadRequestRef.current !== requestId) return;
       setEvents(data.items || []);
       setHealth(data.catalog || null);
       setSportSettings(settings.items || []);
     } catch (err: any) {
+      if (loadRequestRef.current !== requestId) return;
       setError(err.message || "Failed to load catalog events");
       setEvents([]);
       setHealth(null);
     } finally {
-      setLoading(false);
+      if (loadRequestRef.current === requestId) setLoading(false);
     }
   };
 
@@ -105,6 +130,8 @@ export const CatalogPage: React.FC = () => {
   };
 
   const handleInspectSnapshot = async (eventId: string) => {
+    if (loadingSnapshotId) return;
+    setLoadingSnapshotId(eventId);
     setSnapshotError(null);
     try {
       const snapshot = await api.getCatalogSnapshot(eventId);
@@ -112,7 +139,28 @@ export const CatalogPage: React.FC = () => {
       setSnapshotModalOpen(true);
     } catch (err: any) {
       setSnapshotError(err.message || "Failed to load event snapshot");
+    } finally {
+      setLoadingSnapshotId(null);
     }
+  };
+
+  /** Polls until the job reaches a final state; null means it was abandoned (page closed or wait limit hit). */
+  const waitForJob = async (jobId: string): Promise<CatalogRefreshJob | null> => {
+    const startedAt = Date.now();
+    let consecutiveFailures = 0;
+    while (mountedRef.current) {
+      try {
+        const job = await api.getCatalogJob(jobId);
+        consecutiveFailures = 0;
+        if (TERMINAL_JOB_STATES.has(job.state)) return job;
+      } catch (err) {
+        consecutiveFailures += 1;
+        if (consecutiveFailures >= JOB_MAX_CONSECUTIVE_FAILURES) throw err;
+      }
+      if (Date.now() - startedAt >= JOB_MAX_WAIT_MS) return null;
+      await sleep(JOB_POLL_INTERVAL_MS);
+    }
+    return null;
   };
 
   const handleRefresh = async () => {
@@ -121,10 +169,11 @@ export const CatalogPage: React.FC = () => {
     setError(null);
     try {
       const accepted = await api.refreshCatalog();
-      let job = await api.getCatalogJob(accepted.job_id);
-      while (job.state === "running") {
-        await new Promise((resolve) => window.setTimeout(resolve, 1000));
-        job = await api.getCatalogJob(accepted.job_id);
+      const job = await waitForJob(accepted.job_id);
+      if (!mountedRef.current) return;
+      if (!job) {
+        setRefreshMessage("The refresh is still running in the background. Reload this page later to see the new data.");
+        return;
       }
       const summary = typeof job.summary === "object" && job.summary
         ? ` Saved ${job.summary.snapshots ?? 0} snapshots and ${job.summary.market_observations ?? 0} prediction-market observations.`
@@ -132,10 +181,11 @@ export const CatalogPage: React.FC = () => {
       setRefreshMessage(`Refresh ${job.state}.${summary}`);
       await loadCatalogData();
     } catch (err: any) {
+      if (!mountedRef.current) return;
       setError(err.message || "Catalog refresh failed");
       setRefreshMessage(null);
     } finally {
-      setRefreshing(false);
+      if (mountedRef.current) setRefreshing(false);
     }
   };
 
@@ -286,7 +336,7 @@ export const CatalogPage: React.FC = () => {
                     {matchupLabel(ev)}
                   </TableCell>
                   <TableCell sx={{ color: "text.secondary", fontSize: "0.8rem" }}>
-                    {new Date(ev.start_time).toLocaleString([], { dateStyle: "short", timeStyle: "short" })}
+                    {formatDateTime(ev.start_time)}
                   </TableCell>
                   <TableCell>
                     <Chip label={ev.status} size="small" color="success" sx={{ height: 20, fontSize: "0.68rem" }} />
@@ -296,7 +346,9 @@ export const CatalogPage: React.FC = () => {
                       size="small"
                       variant="outlined"
                       color="primary"
+                      disabled={loadingSnapshotId !== null}
                       aria-label={`Inspect Snapshot for ${matchupLabel(ev)}`}
+                      startIcon={loadingSnapshotId === ev.event_id ? <CircularProgress size={12} color="inherit" aria-hidden="true" /> : undefined}
                       onClick={() => handleInspectSnapshot(ev.event_id)}
                     >
                       Inspect Snapshot
@@ -370,7 +422,7 @@ export const CatalogPage: React.FC = () => {
                           <TableCell sx={{ fontWeight: 600 }}>{market.selection}</TableCell>
                           <TableCell>{market.displayed_price || "—"}</TableCell>
                           <TableCell>{market.volume || "—"}</TableCell>
-                          <TableCell>{market.observed_at ? new Date(market.observed_at).toLocaleString() : "—"}</TableCell>
+                          <TableCell>{formatDateTime(market.observed_at)}</TableCell>
                           <TableCell>
                             {market.source_url ? (
                               <a href={market.source_url} target="_blank" rel="noreferrer">
@@ -408,7 +460,7 @@ export const CatalogPage: React.FC = () => {
                   {(selectedSnapshot.payload?.fields || []).map((f: any) => (
                     <TableRow key={f.name}>
                       <TableCell sx={{ fontFamily: "monospace", fontSize: "0.85rem" }}>{f.name}</TableCell>
-                      <TableCell sx={{ color: "text.secondary" }}>{f.observed_at}</TableCell>
+                      <TableCell sx={{ color: "text.secondary" }}>{formatDateTime(f.observed_at, String(f.observed_at ?? "—"))}</TableCell>
                       <TableCell>
                         <Chip
                           label={f.status}

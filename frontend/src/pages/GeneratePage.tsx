@@ -37,6 +37,7 @@ import {
 import { api } from "../api/client";
 import {
   AvailabilityBadge,
+  CreatePickPayload,
   DiscoveredMatch,
   MatchDiscoveryResponse,
   PickDetail,
@@ -49,6 +50,7 @@ import { StatusRegion } from "../components/Common/StatusRegion";
 import { DEFAULT_TIMEZONE, isRecord, loadPageDraft, localDay, savePageDraft } from "../state/pageDrafts";
 import { runState } from "../state/runStatus";
 import { pickNflRecommendationSummary } from "../state/nflRecommendation";
+import { formatDateTime, formatDuration, formatTime } from "../utils/format";
 
 const BASEBALL_MARKETS = [
   "hits",
@@ -81,28 +83,12 @@ const TEAM_HINTS: Record<string, { home: string; away: string }> = {
   nfl: { home: "e.g. Kansas City Chiefs", away: "e.g. Buffalo Bills" },
 };
 
-function formatUtcToLocal(utcStr?: string | null): string {
-  if (!utcStr) return "kickoff unknown";
-  try {
-    const dt = new Date(utcStr);
-    return dt.toLocaleString(undefined, {
-      month: "short",
-      day: "numeric",
-      hour: "numeric",
-      minute: "2-digit",
-      hour12: true,
-    });
-  } catch {
-    return utcStr;
-  }
-}
-
 function formatSuggestedMatch(match: DiscoveredMatch): string {
   const sport = (match.sport || "Sport").toUpperCase();
   const home = match.home_team || "Unknown";
   const away = match.away_team || "Unknown";
   const comp = match.competition || match.league || "competition unknown";
-  const kickoff = formatUtcToLocal(match.kickoff_utc);
+  const kickoff = formatDateTime(match.kickoff_utc, "kickoff unknown");
   const importance = match.importance || "importance unknown";
   const dq = match.data_quality || {};
   const conf = dq.confidence || "unknown";
@@ -185,6 +171,11 @@ export const GeneratePage: React.FC<GeneratePageProps> = ({ onNavigateToDiagnost
   const [announcement, setAnnouncement] = useState<string>("");
   const homeInputRef = useRef<HTMLInputElement>(null);
   const awayInputRef = useRef<HTMLInputElement>(null);
+  // The status observer must not restart (and refetch the pick) just because the platform choice changed.
+  const availPlatformsRef = useRef(availPlatforms);
+  useEffect(() => {
+    availPlatformsRef.current = availPlatforms;
+  }, [availPlatforms]);
 
   useEffect(() => {
     savePageDraft("generate", { savedOn: localDay(), discoverDate, discoverSports, discoverLimit, suggestionTopN,
@@ -273,7 +264,7 @@ export const GeneratePage: React.FC<GeneratePageProps> = ({ onNavigateToDiagnost
   };
 
   // ---- Submit and Poll Helper ----
-  const submitAndPoll = async (payload: any, wait: boolean) => {
+  const submitAndPoll = async (payload: CreatePickPayload, wait: boolean) => {
     setExecuting(true);
     setPipelineError(null);
     setPickResult(null);
@@ -309,7 +300,7 @@ export const GeneratePage: React.FC<GeneratePageProps> = ({ onNavigateToDiagnost
 
   // ---- Run Suggested Match ----
   const handleRunSuggested = (match: DiscoveredMatch) => {
-    const payload = {
+    const payload: CreatePickPayload = {
       sport: (match.sport || "").toLowerCase(),
       event_date: match.event_date,
       home_team: match.home_team,
@@ -336,7 +327,7 @@ export const GeneratePage: React.FC<GeneratePageProps> = ({ onNavigateToDiagnost
       return;
     }
 
-    const payload: any = {
+    const payload: CreatePickPayload = {
       sport: sport.toLowerCase(),
       home_team: homeTeam.trim(),
       away_team: awayTeam.trim(),
@@ -400,13 +391,14 @@ export const GeneratePage: React.FC<GeneratePageProps> = ({ onNavigateToDiagnost
           return;
         }
         if (status.status === "success" || status.status === "partial" || status.status === "no_picks") {
-          stop();
+          // Keep polling until the report is actually in hand, otherwise one failed fetch would strand the spinner.
           const detail = await api.getPick(currentPickId);
           if (cancelled) return;
+          stop();
           setPickResult(detail);
           setExecuting(false);
           setAnnouncement(detail.outcome === "no_picks" ? "Analysis finished: no verified picks qualified." : "Pick report ready.");
-          if (detail.outcome !== "no_picks") await fetchAvailability(currentPickId, availPlatforms);
+          if (detail.outcome !== "no_picks") await fetchAvailability(currentPickId, availPlatformsRef.current);
           return;
         }
         setExecuting(true);
@@ -424,7 +416,7 @@ export const GeneratePage: React.FC<GeneratePageProps> = ({ onNavigateToDiagnost
       cancelled = true;
       stop();
     };
-  }, [currentPickId, availPlatforms]);
+  }, [currentPickId]);
 
   return (
     <Box sx={{ display: "flex", flexDirection: "column", gap: 3.5, pb: 6 }}>
@@ -558,7 +550,7 @@ export const GeneratePage: React.FC<GeneratePageProps> = ({ onNavigateToDiagnost
           <Alert severity="info" role="status" sx={{ mt: 2 }}>
             {discoveryResults.cache_status === "cached" ? "Using cached suggestions" : "Fresh suggestions saved"}
             {` (${discoveryResults.cache_confidence || "low"} confidence)`}
-            {discoveryResults.cache_expires_at ? ` — expires ${new Date(discoveryResults.cache_expires_at).toLocaleTimeString()}.` : ""}
+            {discoveryResults.cache_expires_at ? ` — expires ${formatTime(discoveryResults.cache_expires_at)}.` : ""}
           </Alert>
         )}
 
@@ -941,7 +933,7 @@ export const GeneratePage: React.FC<GeneratePageProps> = ({ onNavigateToDiagnost
                 Pick ID: <span style={{ fontFamily: "monospace", color: "#06B6D4" }}>{pickResult.id}</span>
               </Typography>
               <Typography variant="caption" sx={{ color: "text.secondary" }}>
-                Created: {pickResult.created_at} · Latency: {pickResult.latency_ms ?? "—"} ms · Status: {pickResult.status}
+                Created: {formatDateTime(pickResult.created_at)} · Latency: {formatDuration(pickResult.latency_ms)} · Status: {pickResult.status}
               </Typography>
               <Typography variant="caption" sx={{ color: "text.secondary", display: "block" }}>
                 Result: <strong>{runState(pickResult).label}</strong>
@@ -1052,7 +1044,8 @@ export const GeneratePage: React.FC<GeneratePageProps> = ({ onNavigateToDiagnost
                       labelId="availability-platforms-label"
                       multiple
                       value={availPlatforms}
-                      onChange={(e: any) => setAvailPlatforms(e.target.value)}
+                      // An empty selection would request availability from nowhere, so at least one stays selected.
+                      onChange={(e: any) => e.target.value.length > 0 && setAvailPlatforms(e.target.value)}
                       renderValue={(sel) => sel.join(", ")}
                       label="Platforms"
                     >

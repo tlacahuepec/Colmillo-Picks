@@ -44,6 +44,7 @@ import { SelectableList, SelectableListItem } from "../components/Common/Selecta
 import { isRecord, loadPageDraft, savePageDraft } from "../state/pageDrafts";
 import { runState } from "../state/runStatus";
 import { pickNflRecommendationSummary } from "../state/nflRecommendation";
+import { formatDateTime, formatDuration } from "../utils/format";
 
 type OutcomeResult = "win" | "loss" | "push" | "void";
 type HistoryDraft = { sportFilter: string; pageSize: number; page: number; selectedId: string | null; gradingDrafts: Record<string, Partial<Record<number, OutcomeResult>>> };
@@ -72,6 +73,8 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ onNavigateToDiagnostic
   // ---- Filter & Pagination State ----
   const [sportFilter, setSportFilter] = useState<string>(initialDraft.sportFilter);
   const [pageSize, setPageSize] = useState<number>(initialDraft.pageSize);
+  // The slider shows its live value while dragging; the list only reloads once a size is committed.
+  const [pageSizeDraft, setPageSizeDraft] = useState<number>(initialDraft.pageSize);
   const [page, setPage] = useState<number>(initialDraft.page);
 
   // ---- Data State ----
@@ -96,6 +99,7 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ onNavigateToDiagnostic
   // ---- Hit Rate State ----
   const [hitRate, setHitRate] = useState<HitRateSummary | null>(null);
   const detailRequestRef = useRef(0);
+  const listRequestRef = useRef(0);
 
   useEffect(() => {
     savePageDraft("history", { sportFilter, pageSize, page, selectedId, gradingDrafts });
@@ -121,11 +125,14 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ onNavigateToDiagnostic
   };
 
   const loadPicksList = async () => {
+    // Responses can arrive out of order when filters change quickly; only the latest request may update the page.
+    const requestId = ++listRequestRef.current;
     setLoadingList(true);
     setListError(null);
     try {
       const sportParam = sportFilter !== "All" ? sportFilter.toLowerCase() : undefined;
       const resp = await api.listPicks(pageSize, page * pageSize, sportParam);
+      if (listRequestRef.current !== requestId) return;
       const items = resp.items || [];
       setPicks(items);
 
@@ -139,9 +146,10 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ onNavigateToDiagnostic
         setPickDetail(null);
       }
     } catch (err: any) {
+      if (listRequestRef.current !== requestId) return;
       setListError(err.message || "Failed to load pick history");
     } finally {
-      setLoadingList(false);
+      if (listRequestRef.current === requestId) setLoadingList(false);
     }
   };
 
@@ -274,7 +282,7 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ onNavigateToDiagnostic
                 <Typography variant="body2" sx={{ fontWeight: 700 }}>
                   {hitRate.totals.win}W / {hitRate.totals.loss}L of {hitRate.decided}
                 </Typography>
-                {(hitRate.totals.push || hitRate.totals.void) && (
+                {Boolean(hitRate.totals.push || hitRate.totals.void) && (
                   <Typography variant="caption" sx={{ color: "text.secondary" }}>
                     push: {hitRate.totals.push || 0} · void: {hitRate.totals.void || 0}
                   </Typography>
@@ -316,12 +324,13 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ onNavigateToDiagnostic
 
               <Box sx={{ px: 1 }}>
                 <Typography variant="caption" sx={{ color: "text.secondary" }}>
-                  Page size: <strong>{pageSize}</strong>
+                  Page size: <strong>{pageSizeDraft}</strong>
                 </Typography>
                 <Slider
                   aria-label="Page size"
-                  value={pageSize}
-                  onChange={(_, val) => {
+                  value={pageSizeDraft}
+                  onChange={(_, val) => setPageSizeDraft(val as number)}
+                  onChangeCommitted={(_, val) => {
                     setPageSize(val as number);
                     setPage(0);
                   }}
@@ -374,7 +383,9 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ onNavigateToDiagnostic
               <LoadingBlock label="Loading past runs..." size={24} padding={3} />
             ) : listError ? (
               <Box sx={{ p: 2 }}>
-                <Alert severity="error">{listError}</Alert>
+                <Alert severity="error" action={<Button color="inherit" size="small" onClick={loadPicksList}>Retry</Button>}>
+                  {listError}
+                </Alert>
               </Box>
             ) : picks.length === 0 ? (
               <Box sx={{ p: 3, textAlign: "center" }}>
@@ -389,7 +400,7 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ onNavigateToDiagnostic
                   return (
                     <SelectableListItem key={item.id} selected={isSelected} onSelect={() => handleSelectPick(item.id)}>
                       <Typography variant="caption" sx={{ color: "text.secondary", fontFamily: "monospace", display: "block" }}>
-                        {item.created_at}
+                        {formatDateTime(item.created_at)}
                       </Typography>
                       <Typography variant="body2" component="span" sx={{ display: "block", fontWeight: 700, color: isSelected ? "#06B6D4" : "#FFF", mt: 0.3 }}>
                         {item.display_title}
@@ -420,7 +431,12 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ onNavigateToDiagnostic
               <LoadingBlock label="Loading pick details..." size={32} padding={6} />
             </Card>
           ) : detailError ? (
-            <Alert severity="error">{detailError}</Alert>
+            <Alert
+              severity="error"
+              action={selectedId ? <Button color="inherit" size="small" onClick={() => void handleSelectPick(selectedId)}>Retry</Button> : undefined}
+            >
+              {detailError}
+            </Alert>
           ) : !pickDetail ? (
             <Card sx={{ p: 6, textAlign: "center", bgcolor: "background.paper", borderStyle: "dashed" }}>
               <HistoryIcon size={40} color="#7A8AA3" style={{ marginBottom: 12 }} />
@@ -450,7 +466,7 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ onNavigateToDiagnostic
                     {pickDetail.display_title}
                   </Typography>
                   <Typography variant="caption" sx={{ color: "text.secondary" }}>
-                    id <code>{pickDetail.id}</code> · status <code>{pickDetail.status}</code> · created {pickDetail.created_at} · latency {pickDetail.latency_ms ?? "—"} ms
+                    id <code>{pickDetail.id}</code> · status <code>{pickDetail.status}</code> · created {formatDateTime(pickDetail.created_at)} · latency {formatDuration(pickDetail.latency_ms)}
                   </Typography>
                 </Box>
 
