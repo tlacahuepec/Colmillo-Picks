@@ -12,6 +12,7 @@ import logging
 import math
 from contextlib import nullcontext
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any, Mapping
 
 import httpx
@@ -331,6 +332,18 @@ def _records(value: object) -> list[dict[str, Any]]:
     return value
 
 
+def _fixture_utc_day(start: object) -> str:
+    """Require an unambiguous kickoff when a request specifies a UTC game date."""
+    if isinstance(start, str):
+        try:
+            kickoff = datetime.fromisoformat(start)
+            if kickoff.tzinfo is not None:
+                return kickoff.astimezone(timezone.utc).date().isoformat()
+        except (ValueError, OverflowError) as exc:
+            raise CatalogProviderError(ProviderErrorCategory.INVALID_DATA) from exc
+    raise CatalogProviderError(ProviderErrorCategory.INVALID_DATA)
+
+
 def _generate_synthetic_game_lines(home_team: str, away_team: str) -> dict[str, Any]:
     """Deterministically generate game lines for any match pairing."""
     seed = int(hashlib.md5(f"{home_team}:{away_team}".encode()).hexdigest()[:8], 16)
@@ -379,6 +392,9 @@ def normalize_odds_api_event(
             b_title = str(book.get("title", b_key))
             for market in _records(book.get("markets", [])):
                 m_key = str(market.get("key", ""))
+                internal_market = _map_market_key(sport, m_key)
+                if not internal_market and m_key not in {"h2h", "totals", "spreads"}:
+                    continue
                 outcomes = _records(market.get("outcomes", []))
 
                 if m_key == "h2h" and "moneyline" not in game_lines:
@@ -424,7 +440,6 @@ def normalize_odds_api_event(
                         game_lines["spread"] = spr
 
                 # Player props normalization
-                internal_market = _map_market_key(sport, m_key)
                 if internal_market:
                     # Group by player
                     by_player: dict[str, dict[str, Any]] = {}
@@ -586,6 +601,7 @@ class TheOddsApiAdapter:
         home = request.parameters.get("home_team", "").strip()
         away = request.parameters.get("away_team", "").strip()
         event_id = request.event_id or request.parameters.get("event_id")
+        requested_day = request.date or request.parameters.get("date")
         selected = None
         for item in candidates:
             if not all(isinstance(item.get(side), str) and item[side].strip()
@@ -600,10 +616,12 @@ class TheOddsApiAdapter:
                 team = (home or away).casefold()
                 if not any(team in item[side].casefold() for side in ("home_team", "away_team")):
                     continue
+            if requested_day and _fixture_utc_day(item.get("commence_time")) != requested_day:
+                continue
             if selected is not None:
                 raise CatalogProviderError(ProviderErrorCategory.UNAVAILABLE)
             selected = item
-            if not (event_id or home or away):
+            if not (event_id or home or away or requested_day):
                 break
         if selected is None:
             raise CatalogProviderError(ProviderErrorCategory.UNAVAILABLE)
