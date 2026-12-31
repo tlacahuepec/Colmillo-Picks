@@ -23,7 +23,7 @@ def test_implements_catalog_provider_protocol():
 
 
 def test_deterministic_replay_mlb():
-    adapter = TheOddsApiAdapter(TheOddsApiConfig(api_key=None))
+    adapter = TheOddsApiAdapter(TheOddsApiConfig(replay=True))
     req = ProviderRequest(
         sport="baseball",
         resource="odds",
@@ -52,7 +52,7 @@ def test_deterministic_replay_mlb():
 
 
 def test_deterministic_replay_nba():
-    adapter = TheOddsApiAdapter(TheOddsApiConfig(api_key=None))
+    adapter = TheOddsApiAdapter(TheOddsApiConfig(replay=True))
     req = ProviderRequest(
         sport="basketball",
         resource="odds",
@@ -79,7 +79,7 @@ def test_deterministic_replay_nba():
 
 
 def test_deterministic_replay_unknown_players_in_parameters():
-    adapter = TheOddsApiAdapter(TheOddsApiConfig(api_key=None))
+    adapter = TheOddsApiAdapter(TheOddsApiConfig(replay=True))
     req = ProviderRequest(
         sport="baseball",
         resource="odds",

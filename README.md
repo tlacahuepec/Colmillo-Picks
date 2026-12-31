@@ -170,6 +170,7 @@ All config is via environment variables. Copy `.env.example` to `.env` and fill 
 | `COLMILLO_UI_ORIGIN` | For API | `http://localhost:8501` | CORS allowlist |
 | `OPENAI_API_KEY` | No | — | Alternative LLM provider |
 | `XAI_API_KEY` | No | — | Grok/xAI LLM provider |
+| `THE_ODDS_API_KEY` | For MLB and NBA prop lines | — | The Odds API key. Without it, MLB and basketball prop lines are unavailable and those runs fail with a missing-prop-lines error; sample odds are never substituted |
 | `COLMILLO_RATE_LIMIT_PER_HOUR` | No | `30` | Per-key request quota |
 
 See `.env.example` for the full list.

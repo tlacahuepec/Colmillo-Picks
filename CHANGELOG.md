@@ -28,6 +28,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 - Fixed silent `ImportError` in worker outcome resolution caused by importing nonexistent `get_llm_client` from `llm.client` (#359).
+- MLB and basketball picks no longer use invented odds. Without `THE_ODDS_API_KEY`, `TheOddsApiAdapter` previously replayed bundled sample games and generated lines for any requested player, labelled as sportsbook offers. It now reports the provider unavailable, and replay requires `TheOddsApiConfig(replay=True)` (AUD-01).
 
 ## [0.9.0] — 2026-09-12
 

@@ -1,8 +1,10 @@
 """The Odds API catalog provider adapter.
 
 Provides normalized betting odds and player proposition lines from The Odds API aggregator.
-Supports live HTTP requests when configured with an API key, and deterministic fixture replay
-for offline testing, CI environments, and hermetic evaluation audits.
+Live HTTP requests require an API key. Deterministic fixture replay is used only when
+explicitly requested with ``TheOddsApiConfig(replay=True)``, for offline tests and audits;
+replayed lines are sample data, not real sportsbook offers. Without a key or an explicit
+replay request the adapter reports the provider unavailable instead of inventing odds.
 """
 
 from __future__ import annotations
@@ -11,7 +13,7 @@ import hashlib
 import logging
 import math
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, Mapping
 
@@ -81,12 +83,15 @@ NBA_MARKET_MAP: Mapping[str, str] = {
 
 @dataclass(frozen=True)
 class TheOddsApiConfig:
+    """Connection settings; ``replay`` serves bundled sample data and never calls the API."""
+
     api_key: str | None = None
     base_url: str = "https://api.the-odds-api.com/v4"
     timeout_seconds: float = 10.0
     regions: str = "us"
     odds_format: str = "american"
     default_bookmakers: tuple[str, ...] = ("draftkings", "fanduel", "betmgm")
+    replay: bool = False
 
 
 # Deterministic offline replay data for CI, local tests, and audits
@@ -517,14 +522,7 @@ class TheOddsApiAdapter:
         if config is None:
             self._config = TheOddsApiConfig(api_key=env_key)
         elif config.api_key is None and env_key:
-            self._config = TheOddsApiConfig(
-                api_key=env_key,
-                base_url=config.base_url,
-                timeout_seconds=config.timeout_seconds,
-                regions=config.regions,
-                odds_format=config.odds_format,
-                default_bookmakers=config.default_bookmakers,
-            )
+            self._config = replace(config, api_key=env_key)
         else:
             self._config = config
 
@@ -533,10 +531,16 @@ class TheOddsApiAdapter:
         self.used_requests: int | None = None
 
     def fetch(self, request: ProviderRequest) -> ProviderResult:
-        """Fetch odds or props either via live API or deterministic replay."""
+        """Fetch live odds, or replay sample data only when replay was explicitly requested."""
+        if self._config.replay:
+            return self._fetch_replay(request)
         if self._config.api_key:
             return self._fetch_live(request)
-        return self._fetch_replay(request)
+        logger.warning("odds_api_key_missing", extra={"error_code": ProviderErrorCategory.AUTHENTICATION.value})
+        return ProviderResult(
+            provider=self.provider_name, status=ProviderStatus.UNAVAILABLE, retrieved_at=request.requested_at,
+            error_category=ProviderErrorCategory.AUTHENTICATION, retryable=False,
+        )
 
     def _fetch_live(self, request: ProviderRequest) -> ProviderResult:
         sport_key = SPORT_TO_ODDS_API_KEY.get(request.sport.lower(), request.sport)
