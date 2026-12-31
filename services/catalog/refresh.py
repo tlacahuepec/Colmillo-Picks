@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 from uuid import uuid4
 
 from services.catalog.fanatics_markets import FanaticsMarketsCollector, FanaticsMarketsError
 from services.catalog.storage import CatalogStore
+
+
+logger = logging.getLogger("colmillo.catalog.refresh")
 
 
 def start_fanatics_refresh(store: CatalogStore, *, run_date: str, now: datetime | None = None) -> str | None:
@@ -45,5 +49,6 @@ def run_fanatics_refresh(
         store.update_job(job_id, now=datetime.now(timezone.utc).isoformat(), state=state, summary=summary)
     except FanaticsMarketsError as exc:
         store.update_job(job_id, now=datetime.now(timezone.utc).isoformat(), state="failed", summary=str(exc))
-    except Exception:
+    except Exception as exc:
+        logger.error("catalog_refresh_failed", extra={"job_id": job_id, "exception_type": type(exc).__name__})
         store.update_job(job_id, now=datetime.now(timezone.utc).isoformat(), state="failed", summary="Catalog refresh failed.")
