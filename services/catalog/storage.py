@@ -125,8 +125,6 @@ class CatalogStore:
                     warning TEXT NOT NULL,
                     read_count INTEGER NOT NULL DEFAULT 0
                 );
-                CREATE INDEX IF NOT EXISTS catalog_job_runs_date
-                    ON catalog_job_runs(run_date, updated_at DESC);
                 CREATE TABLE IF NOT EXISTS match_discovery_cache (
                     cache_key TEXT PRIMARY KEY,
                     response_json TEXT NOT NULL,
@@ -144,10 +142,14 @@ class CatalogStore:
                 );
                 """
             )
+            connection.execute("BEGIN IMMEDIATE")
             existing = {row[1] for row in connection.execute("PRAGMA table_info(catalog_job_runs)")}
             for name, definition in (("lease_owner", "TEXT"), ("lease_until", "TEXT"), ("attempt", "INTEGER NOT NULL DEFAULT 1")):
                 if name not in existing:
                     connection.execute(f"ALTER TABLE catalog_job_runs ADD COLUMN {name} {definition}")
+            connection.execute("""CREATE INDEX IF NOT EXISTS catalog_job_runs_date_attempt
+                                  ON catalog_job_runs(run_date, attempt DESC, updated_at DESC)""")
+            connection.execute("DROP INDEX IF EXISTS catalog_job_runs_date")
             self._bootstrap_sport_settings(connection)
 
     @staticmethod
@@ -489,7 +491,8 @@ class CatalogStore:
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
-                "SELECT job_id,state,lease_until,attempt FROM catalog_job_runs WHERE run_date=? ORDER BY updated_at DESC LIMIT 1",
+                """SELECT job_id,state,lease_until,attempt,checkpoint FROM catalog_job_runs
+                   WHERE run_date=? ORDER BY attempt DESC, updated_at DESC LIMIT 1""",
                 (run_date,),
             ).fetchone()
             if row and row["state"] == "success" and not force:
@@ -497,19 +500,18 @@ class CatalogStore:
             if row and row["state"] == "running" and (row["lease_until"] or "") > now:
                 return False
             attempt = (row["attempt"] if row else 0) + 1
-            if row:
+            if row and row["state"] == "running":
                 connection.execute(
-                    """UPDATE catalog_job_runs SET job_id=?,state='running',updated_at=?,
-                       lease_owner=?,lease_until=?,attempt=? WHERE job_id=?""",
-                    (job_id, now, job_id, lease_until, attempt, row["job_id"]),
+                    """UPDATE catalog_job_runs SET state='interrupted',updated_at=?,
+                       lease_until=NULL WHERE job_id=?""", (now, row["job_id"]),
                 )
-            else:
-                connection.execute(
-                    """INSERT INTO catalog_job_runs
-                       (job_id,run_date,state,started_at,updated_at,checkpoint,summary,lease_owner,lease_until,attempt)
-                       VALUES (?,?, 'running',?,?,?,?,?,?,?)""",
-                    (job_id, run_date, now, now, None, None, job_id, lease_until, attempt),
-                )
+            checkpoint = row["checkpoint"] if row and row["state"] != "success" else None
+            connection.execute(
+                """INSERT INTO catalog_job_runs
+                   (job_id,run_date,state,started_at,updated_at,checkpoint,lease_owner,lease_until,attempt)
+                   VALUES (?,?,'running',?,?,?,?,?,?)""",
+                (job_id, run_date, now, now, checkpoint, job_id, lease_until, attempt),
+            )
             return True
 
     def update_job(self, job_id: str, *, now: str, checkpoint: str | None = None,
