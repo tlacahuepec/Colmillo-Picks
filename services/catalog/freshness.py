@@ -96,13 +96,14 @@ def resources_to_refresh(snapshot: CatalogSnapshot, *, now: datetime,
 
 
 def missing_resources(snapshot: CatalogSnapshot, requested: Iterable[str]) -> tuple[str, ...]:
-    """Return requested resources absent from the snapshot's explicit facts."""
+    """Return requested resources that are absent or explicitly incomplete."""
     present = {field.name for field in snapshot.fields}
     present.update(field.name.split(".", 1)[0] for field in snapshot.fields)
     if snapshot.lineups:
         present.add("lineups")
     if snapshot.injuries:
         present.add("injuries")
+    present.difference_update(snapshot.missing_fields)
     return tuple(sorted(set(requested) - present))
 
 
