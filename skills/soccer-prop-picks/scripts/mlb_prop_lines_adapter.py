@@ -58,11 +58,15 @@ class MLBPropLinesAdapter:
                     m_key = prop.get("market")
                     line_val = prop.get("line")
                     if p_name and m_key and line_val is not None:
+                        try:
+                            numeric_line = float(line_val)
+                        except (TypeError, ValueError):
+                            continue
                         converted.append(
                             MLBPropLine(
                                 player_name=str(p_name),
                                 market=str(m_key),
-                                line=float(line_val),
+                                line=numeric_line,
                                 over_odds=prop.get("over_odds"),
                                 under_odds=prop.get("under_odds"),
                                 source=str(prop.get("source", result.provider)),
