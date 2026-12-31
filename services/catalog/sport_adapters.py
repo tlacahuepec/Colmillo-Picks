@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Mapping
 
 from services.catalog.contracts import (
+    CanonicalRef,
     CatalogEvent,
     CatalogField,
     CatalogSnapshot,
@@ -139,7 +140,7 @@ class SoccerCatalogAdapter:
                         ))
             if result.status == ProviderStatus.PARTIAL:
                 missing.append(resource)
-        if not lineups and "lineups" not in missing:
+        if not lineups or any(item.status == Confidence.UNKNOWN for item in lineups):
             missing.append("lineups")
         if not injuries and "injuries" not in missing:
             missing.append("injuries")
@@ -186,16 +187,44 @@ class NflCatalogAdapter(SoccerCatalogAdapter):
                          clock=clock, config=NFL_CATALOG_CONFIG)
 
 
+def _lineup_player(sport: str, value: object) -> CanonicalRef | None:
+    """Keep only player identities actually supplied by the provider."""
+    if isinstance(value, Mapping):
+        player_id, name = value.get("id"), value.get("name")
+    else:
+        player_id, name = None, value
+    identity = str(player_id).strip() if isinstance(player_id, (str, int)) else None
+    display = name.strip() if isinstance(name, str) else None
+    return canonical_ref(sport, "player", provider_id=identity, display_name=display) if identity or display else None
+
+
 def _lineups(event: CatalogEvent, facts: Mapping[str, Any], result: ProviderResult) -> list[LineupSnapshot]:
     output: list[LineupSnapshot] = []
-    for item in facts.get("lineups", []):
+    entries = facts.get("lineups")
+    if not isinstance(entries, (list, tuple)):
+        return []
+    for item in entries:
         if not isinstance(item, Mapping):
             continue
         team_id = str(item.get("team_id") or item.get("team") or "unknown")
-        players = tuple(canonical_ref(event.sport, "player", provider_id=str(player.get("id")) if isinstance(player, Mapping) and player.get("id") else None, display_name=str(player.get("name") if isinstance(player, Mapping) else player)) for player in item.get("players", []))
+        try:
+            status = Confidence(str(item.get("status") or "projected").strip().casefold())
+        except ValueError:
+            status = Confidence.UNKNOWN
+        roster = item.get("players", [])
+        players = []
+        if isinstance(roster, (list, tuple)):
+            for value in roster:
+                player = _lineup_player(event.sport, value)
+                if player is None:
+                    status = Confidence.UNKNOWN
+                else:
+                    players.append(player)
+        else:
+            status = Confidence.UNKNOWN
         output.append(LineupSnapshot(
             event_id=event.event_id, team_id=team_id,
-            status=Confidence(str(item.get("status") or "projected")), players=players,
+            status=status, players=tuple(players),
             formation=str(item["formation"]) if item.get("formation") else None,
             observed_at=result.retrieved_at,
             observation_id=result.observation.observation_id if result.observation else None,
