@@ -165,6 +165,7 @@ All config is via environment variables. Copy `.env.example` to `.env` and fill 
 | `GEMINI_API_KEY` | **Yes** | — | Gemini LLM (fixture lookup, enrichment, grounding) |
 | `COLMILLO_API_KEY` | For services | — | API authentication (`X-API-Key` header) |
 | `COLMILLO_DB_PATH` | For services | `./colmillo.db` | SQLite database path |
+| `COLMILLO_CATALOG_DB` | No | `data/catalog.db` under the repository root | Catalog used by both HTTP and slate reads; `COLMILLO_CATALOG_DB_PATH` is a fallback when unset. |
 | `COLMILLO_API_URL` | For UI | `http://localhost:8000` | Where UI sends requests |
 | `COLMILLO_UI_ORIGIN` | For API | `http://localhost:8501` | CORS allowlist |
 | `OPENAI_API_KEY` | No | — | Alternative LLM provider |

@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import sqlite3
 import sys
 import time
 from datetime import datetime, timezone
@@ -1260,9 +1261,17 @@ def _execute_slate_record(slate_id, request_dict, job_id):
         jobs_module.mark_slate_job_failed(job_id, str(exc)[:500])
 
 
+def _open_catalog_store() -> CatalogStore:
+    """Open the same persistent catalog for HTTP requests and slate workers."""
+    path = os.getenv("COLMILLO_CATALOG_DB") or os.getenv("COLMILLO_CATALOG_DB_PATH")
+    return CatalogStore(path or _REPO_ROOT / "data" / "catalog.db")
+
+
 def _build_slate_deps(request_dict: dict[str, Any]):
     from match_discovery import MatchDiscoveryClient
     from services.api.slate_orchestration import SlateOrchestrationDeps
+    from services.catalog.read_service import CatalogFirstReader
+    from services.catalog.rollout import CatalogReadMode, resolve_read_mode
     from sport_module import get_sport_module
 
     max_output_tokens = 16000 if "nfl" in request_dict.get("sports", ["nfl"]) else 8192
@@ -1322,21 +1331,18 @@ def _build_slate_deps(request_dict: dict[str, Any]):
         return (0, 0, 0)
 
     catalog_read_fn = None
-    try:
-        from services.catalog.read_service import CatalogFirstReader
-        from services.catalog.rollout import CatalogReadMode, resolve_read_mode
-        from services.catalog.storage import CatalogStore
-
-        read_mode = resolve_read_mode(os.getenv("COLMILLO_CATALOG_READ_MODE", "shadow"))
-        if read_mode != CatalogReadMode.LIVE:
-            db_path = os.getenv("COLMILLO_CATALOG_DB_PATH", "data/catalog.db")
-            catalog_store = CatalogStore(db_path)
+    if resolve_read_mode(os.getenv("COLMILLO_CATALOG_READ_MODE")) != CatalogReadMode.LIVE:
+        try:
+            catalog_store = _open_catalog_store()
+        except (OSError, sqlite3.Error) as exc:
+            logging.getLogger("colmillo").warning(
+                "slate_catalog_unavailable", extra={"exception_type": type(exc).__name__},
+            )
+        else:
             reader = CatalogFirstReader(
                 lookup=lambda s, h, a, d: catalog_store.find_snapshot(sport=s, home_team=h, away_team=a, event_date=d),
             )
             catalog_read_fn = reader.read
-    except Exception:
-        catalog_read_fn = None
 
     return SlateOrchestrationDeps(
         discover_matches=discover,
@@ -1407,7 +1413,7 @@ def create_app() -> FastAPI:
         )
 
     db_module.init_db()
-    catalog_store = CatalogStore(os.getenv("COLMILLO_CATALOG_DB", str(_REPO_ROOT / "data" / "catalog.db")))
+    catalog_store = _open_catalog_store()
 
     @app.get("/catalog/events")
     def catalog_events(
