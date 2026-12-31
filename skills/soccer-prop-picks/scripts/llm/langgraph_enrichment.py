@@ -94,6 +94,7 @@ def _fallback_payload(*, scored_payload: dict[str, Any]) -> dict[str, Any]:
     notes = list(trace.get("notes", []))
     notes.append("LLM enrichment failed; using deterministic results.")
     trace["notes"] = notes
+    trace["llm_fallback_used"] = True
     return {**scored_payload, "trace": trace}
 
 
@@ -101,6 +102,12 @@ def _route_after_invoke_llm(state: dict[str, Any]) -> str:
     if state.get("error"):
         return "fallback_merge"
     return "validate_output"
+
+
+def _route_after_validate_output(state: dict[str, Any]) -> str:
+    if state.get("error"):
+        return "fallback_merge"
+    return "attach_grounding"
 
 
 def _fallback_merge_node(state: dict[str, Any]) -> dict[str, Any]:
@@ -127,7 +134,11 @@ def build_enrichment_graph(*, client: object):
         _route_after_invoke_llm,
         {"validate_output": "validate_output", "fallback_merge": "fallback_merge"},
     )
-    graph.add_edge("validate_output", "attach_grounding")
+    graph.add_conditional_edges(
+        "validate_output",
+        _route_after_validate_output,
+        {"attach_grounding": "attach_grounding", "fallback_merge": "fallback_merge"},
+    )
     graph.add_edge("attach_grounding", "merge_with_scores")
     graph.add_edge("merge_with_scores", END)
     graph.add_edge("fallback_merge", END)
