@@ -244,8 +244,16 @@ All routes except `/healthz` require `X-API-Key`. `POST /picks` is async (return
 | GET | `/picks/{id}` | Full payload + report |
 | GET | `/picks/{id}/status` | Lightweight polling |
 | POST | `/picks/{id}/outcomes` | Record outcomes (win/loss/push/void) |
+| GET | `/catalog/events` | Enabled events ordered by start time, then event ID. Supports `sport`, inclusive `start_from`, exclusive `start_to`, `limit` (1–1000, default 100) and `offset`. |
+| GET | `/catalog/settings` | Sport visibility and retained event counts |
+| PUT | `/catalog/settings/{sport}` | Set visibility with `{"enabled": true}` or `{"enabled": false}` without deleting retained events |
 | GET | `/stats/hit-rate` | Aggregate hit rate |
 | GET | `/admin/stats` | Operational stats (requires `X-Admin-API-Key`) |
+
+Catalog event pages apply visibility before pagination. The `catalog` counts in
+the response describe all stored records, not just the visible page. Each new
+snapshot, its event and its source observations commit together; retrying an
+already stored snapshot ID leaves the current event and observations unchanged.
 
 ## Running tests
 

@@ -27,6 +27,21 @@ from services.catalog.contracts import (
 from services.catalog.archive import ArchivePolicy, archive_expiry, prepare_archive, utc_now
 
 
+_SQLITE_MAX_INTEGER = (1 << 63) - 1
+_UPSERT_OBSERVATION = """
+    INSERT INTO catalog_observations
+        (observation_id,provider,observed_at,source_url,provider_record_id,
+         raw_archive_id,extraction_method,provider_version,confidence)
+    VALUES (:observation_id,:provider,:observed_at,:source_url,:provider_record_id,
+            :raw_archive_id,:extraction_method,:provider_version,:confidence)
+    ON CONFLICT(observation_id) DO UPDATE SET
+        provider=excluded.provider, observed_at=excluded.observed_at,
+        source_url=excluded.source_url, provider_record_id=excluded.provider_record_id,
+        raw_archive_id=excluded.raw_archive_id, extraction_method=excluded.extraction_method,
+        provider_version=excluded.provider_version, confidence=excluded.confidence
+"""
+
+
 class CatalogStore:
     """Small SQLite repository with idempotent writes and immutable snapshots."""
 
@@ -40,6 +55,7 @@ class CatalogStore:
         connection = sqlite3.connect(self.path, timeout=5, check_same_thread=False)
         connection.row_factory = sqlite3.Row
         try:
+            connection.execute("PRAGMA foreign_keys=ON")
             with connection:
                 yield connection
         finally:
@@ -48,7 +64,6 @@ class CatalogStore:
     def _initialize(self) -> None:
         with self._connect() as connection:
             connection.execute("PRAGMA journal_mode=WAL")
-            connection.execute("PRAGMA foreign_keys=ON")
             connection.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS catalog_events (
@@ -60,8 +75,11 @@ class CatalogStore:
                     payload TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
-                CREATE INDEX IF NOT EXISTS catalog_events_sport_start
-                    ON catalog_events(sport, start_time);
+                CREATE INDEX IF NOT EXISTS catalog_events_start_id
+                    ON catalog_events(start_time, event_id);
+                CREATE INDEX IF NOT EXISTS catalog_events_sport_start_id
+                    ON catalog_events(sport, start_time, event_id);
+                DROP INDEX IF EXISTS catalog_events_sport_start;
                 CREATE TABLE IF NOT EXISTS catalog_snapshots (
                     snapshot_id TEXT PRIMARY KEY,
                     event_id TEXT NOT NULL REFERENCES catalog_events(event_id),
@@ -157,19 +175,24 @@ class CatalogStore:
                 (sport, int(sport in enabled_defaults), now, now),
             )
 
-    def register_discovered_sport(self, sport: str) -> str:
+    def _register_discovered_sport(self, connection: sqlite3.Connection, sport: str) -> str:
+        """Record discovery without changing an existing visibility setting."""
         key = self.normalize_sport(sport)
         now = utc_now()
-        with self._connect() as connection:
-            connection.execute(
-                "INSERT OR IGNORE INTO catalog_sport_settings(sport,enabled,discovered_at,updated_at) VALUES (?,?,?,?)",
-                (key, 0, now, now),
-            )
+        connection.execute(
+            """INSERT INTO catalog_sport_settings(sport,enabled,discovered_at,updated_at)
+               VALUES (?,?,?,?) ON CONFLICT(sport) DO NOTHING""",
+            (key, 0, now, now),
+        )
         return key
 
-    def set_sport_enabled(self, sport: str, *, enabled: bool) -> dict:
-        key = self.register_discovered_sport(sport)
+    def register_discovered_sport(self, sport: str) -> str:
         with self._connect() as connection:
+            return self._register_discovered_sport(connection, sport)
+
+    def set_sport_enabled(self, sport: str, *, enabled: bool) -> dict:
+        with self._connect() as connection:
+            key = self._register_discovered_sport(connection, sport)
             connection.execute(
                 "UPDATE catalog_sport_settings SET enabled=?,updated_at=? WHERE sport=?",
                 (int(enabled), utc_now(), key),
@@ -200,53 +223,48 @@ class CatalogStore:
         ]
 
     def upsert_event(self, event: CatalogEvent) -> None:
-        self.register_discovered_sport(event.sport)
-        payload = json.dumps(to_catalog_dict(event), ensure_ascii=True, allow_nan=False)
-        updated_at = datetime.now(timezone.utc).isoformat()
+        payload = json.dumps(to_catalog_dict(event), allow_nan=False)
         with self._connect() as connection:
-            connection.execute(
-                """INSERT INTO catalog_events
-                   (event_id,sport,league,start_time,status,payload,updated_at)
-                   VALUES (?,?,?,?,?,?,?)
-                   ON CONFLICT(event_id) DO UPDATE SET
-                   sport=excluded.sport, league=excluded.league,
-                   start_time=excluded.start_time, status=excluded.status,
-                   payload=excluded.payload, updated_at=excluded.updated_at""",
-                (event.event_id, event.sport, event.league, event.start_time,
-                 event.status, payload, updated_at),
-            )
+            self._upsert_event(connection, event, payload)
+
+    def _upsert_event(
+        self, connection: sqlite3.Connection, event: CatalogEvent, payload: str,
+    ) -> None:
+        """Update the current event index using the caller's transaction."""
+        self._register_discovered_sport(connection, event.sport)
+        connection.execute(
+            """INSERT INTO catalog_events
+               (event_id,sport,league,start_time,status,payload,updated_at)
+               VALUES (?,?,?,?,?,?,?)
+               ON CONFLICT(event_id) DO UPDATE SET
+               sport=excluded.sport, league=excluded.league,
+               start_time=excluded.start_time, status=excluded.status,
+               payload=excluded.payload, updated_at=excluded.updated_at""",
+            (event.event_id, event.sport, event.league, event.start_time,
+             event.status, payload, datetime.now(timezone.utc).isoformat()),
+        )
 
     def save_observation(self, observation: SourceObservation) -> None:
-        payload = to_catalog_dict(observation)
         with self._connect() as connection:
-            connection.execute(
-                """INSERT INTO catalog_observations
-                   (observation_id,provider,observed_at,source_url,provider_record_id,
-                    raw_archive_id,extraction_method,provider_version,confidence)
-                   VALUES (:observation_id,:provider,:observed_at,:source_url,
-                    :provider_record_id,:raw_archive_id,:extraction_method,
-                    :provider_version,:confidence)
-                   ON CONFLICT(observation_id) DO UPDATE SET
-                    provider=excluded.provider, observed_at=excluded.observed_at,
-                    source_url=excluded.source_url, provider_record_id=excluded.provider_record_id,
-                    raw_archive_id=excluded.raw_archive_id,
-                    extraction_method=excluded.extraction_method,
-                    provider_version=excluded.provider_version, confidence=excluded.confidence""",
-                {**payload, "confidence": payload["confidence"]},
-            )
+            connection.execute(_UPSERT_OBSERVATION, to_catalog_dict(observation))
 
     def save_snapshot(self, snapshot: CatalogSnapshot) -> None:
-        """Persist one immutable snapshot and its event/observation references."""
-        self.upsert_event(snapshot.event)
-        for observation in snapshot.source_observations:
-            self.save_observation(observation)
-        payload = json.dumps(to_catalog_dict(snapshot), ensure_ascii=True, allow_nan=False)
+        """Commit a new snapshot and its references atomically; replayed IDs are no-ops."""
+        record = to_catalog_dict(snapshot)
+        payload = json.dumps(record, allow_nan=False)
+        event_payload = json.dumps(record["event"], allow_nan=False)
         with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            if connection.execute(
+                "SELECT 1 FROM catalog_snapshots WHERE snapshot_id=?", (snapshot.snapshot_id,)
+            ).fetchone():
+                return
+            self._upsert_event(connection, snapshot.event, event_payload)
+            connection.executemany(_UPSERT_OBSERVATION, record["source_observations"])
             connection.execute(
                 """INSERT INTO catalog_snapshots
                    (snapshot_id,event_id,created_at,as_of,completeness,payload,normalization_version)
-                   VALUES (?,?,?,?,?,?,?)
-                   ON CONFLICT(snapshot_id) DO NOTHING""",
+                   VALUES (?,?,?,?,?,?,?)""",
                 (snapshot.snapshot_id, snapshot.event.event_id, snapshot.created_at,
                  snapshot.as_of, snapshot.completeness.value, payload,
                  snapshot.normalization_version),
@@ -395,44 +413,46 @@ class CatalogStore:
     def list_events(self, *, sport: str | None = None, start_from: str | None = None,
                     start_to: str | None = None, limit: int = 100, offset: int = 0,
                     include_disabled: bool = False) -> list[dict]:
+        """Read one ordered page, applying visibility before limit and offset."""
         conditions, params = [], []
         if sport:
-            conditions.append("sport=?")
+            conditions.append("e.sport=?")
             params.append(sport)
         if start_from:
-            conditions.append("start_time>=?")
+            conditions.append("e.start_time>=?")
             params.append(start_from)
         if start_to:
-            conditions.append("start_time<?")
+            conditions.append("e.start_time<?")
             params.append(start_to)
         where = " WHERE " + " AND ".join(conditions) if conditions else ""
         with self._connect() as connection:
+            join = ""
+            if not include_disabled:
+                # Historical event rows retain provider spellings; settings use normalized keys.
+                connection.create_function("sport_key", 1, self.normalize_sport, deterministic=True)
+                join = " JOIN catalog_sport_settings s ON s.sport=sport_key(e.sport) AND s.enabled=1"
             rows = connection.execute(
-                "SELECT payload FROM catalog_events" + where
-                + " ORDER BY start_time,event_id",
-                params,
+                "SELECT e.payload FROM catalog_events e" + join + where
+                + " ORDER BY e.start_time,e.event_id LIMIT ? OFFSET ?",
+                (*params, min(max(limit, 1), 1000), min(max(offset, 0), _SQLITE_MAX_INTEGER)),
             ).fetchall()
-        events = [self._decode_snapshot(row["payload"]) for row in rows]
-        if not include_disabled:
-            settings = {item["sport"]: item["enabled"] for item in self.list_sport_settings()}
-            events = [event for event in events if settings.get(self.normalize_sport(event["sport"]), False)]
-        return events[max(offset, 0):max(offset, 0) + min(max(limit, 1), 1000)]
+        return [self._decode_snapshot(row["payload"]) for row in rows]
 
     def health(self, *, operational: bool = False) -> dict:
         with self._connect() as connection:
-            counts = {
-                "events": connection.execute("SELECT COUNT(*) FROM catalog_events").fetchone()[0],
-                "snapshots": connection.execute("SELECT COUNT(*) FROM catalog_snapshots").fetchone()[0],
-                "observations": connection.execute("SELECT COUNT(*) FROM catalog_observations").fetchone()[0],
-            }
-            raw_archives = connection.execute("SELECT COUNT(*) FROM catalog_raw_archives").fetchone()[0]
-            jobs = {row["state"]: row["count"] for row in connection.execute(
-                "SELECT state, COUNT(*) AS count FROM catalog_job_runs GROUP BY state"
-            ).fetchall()}
-        result = {"available": True, "path": self.path, **counts}
-        if operational:
-            result["jobs_by_state"] = jobs
-            result["raw_archives"] = raw_archives
+            counts = connection.execute(
+                """SELECT (SELECT COUNT(*) FROM catalog_events) AS events,
+                          (SELECT COUNT(*) FROM catalog_snapshots) AS snapshots,
+                          (SELECT COUNT(*) FROM catalog_observations) AS observations"""
+            ).fetchone()
+            result = {"available": True, "path": self.path, **dict(counts)}
+            if operational:
+                result["raw_archives"] = connection.execute(
+                    "SELECT COUNT(*) FROM catalog_raw_archives"
+                ).fetchone()[0]
+                result["jobs_by_state"] = {row["state"]: row["count"] for row in connection.execute(
+                    "SELECT state, COUNT(*) AS count FROM catalog_job_runs GROUP BY state"
+                )}
         return result
 
     def save_raw_archive(self, *, provider: str, payload: object,

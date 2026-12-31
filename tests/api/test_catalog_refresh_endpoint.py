@@ -6,6 +6,8 @@ from fastapi.testclient import TestClient
 
 from services.api import db as db_module
 from services.api import main as api_main
+from services.catalog.contracts import CatalogEvent
+from services.catalog.storage import CatalogStore
 
 
 def test_catalog_refresh_queues_and_reports_completed_job(tmp_path, monkeypatch) -> None:
@@ -45,16 +47,31 @@ def test_catalog_refresh_rejects_invalid_date(tmp_path, monkeypatch) -> None:
 def test_catalog_settings_can_enable_a_discovered_sport(tmp_path, monkeypatch) -> None:
     db_module.configure_engine(f"sqlite:///{tmp_path / 'api.db'}")
     monkeypatch.setenv("COLMILLO_API_KEY", "test-key")
+    origin = "https://ui.example.test"
+    monkeypatch.setenv("COLMILLO_UI_ORIGIN", origin)
     monkeypatch.setenv("COLMILLO_CATALOG_DB", str(tmp_path / "catalog.db"))
+    store = CatalogStore(tmp_path / "catalog.db")
+    store.upsert_event(CatalogEvent("tennis:1", "tennis", "atp", "2026-09-15T18:00:00Z"))
     client = TestClient(api_main.create_app())
-    client.headers.update({"X-API-Key": "test-key"})
+    client.headers.update({"Origin": origin})
 
+    preflight = client.options("/catalog/settings/tennis", headers={
+        "Access-Control-Request-Method": "PUT",
+        "Access-Control-Request-Headers": "X-API-Key, Content-Type",
+    })
+    assert preflight.status_code == 200
+    assert preflight.headers["access-control-allow-origin"] == origin
+    client.headers.update({"X-API-Key": "test-key"})
     initial = client.get("/catalog/settings")
     assert initial.status_code == 200
     assert {item["sport"] for item in initial.json()["items"] if item["enabled"]} == {
         "baseball", "basketball", "nfl", "soccer"
     }
 
+    assert client.get("/catalog/events").json()["items"] == []
     updated = client.put("/catalog/settings/tennis", json={"enabled": True})
     assert updated.status_code == 200
     assert updated.json() == {"sport": "tennis", "enabled": True}
+    page = client.get("/catalog/events", params={"limit": 1}).json()
+    assert [item["event_id"] for item in page["items"]] == ["tennis:1"]
+    assert (page["limit"], page["offset"], page["catalog"]["events"]) == (1, 0, 1)
