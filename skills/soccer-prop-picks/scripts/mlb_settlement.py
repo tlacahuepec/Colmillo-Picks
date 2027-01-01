@@ -19,10 +19,14 @@ class SettlementResult(str, Enum):
 
 
 def grade_prop(actual: float, line: float, direction: str) -> SettlementResult:
+    """Grade an over/under prop; directions other than over/under cannot be graded."""
+    side = str(direction or "").strip().lower()
+    if side not in ("over", "under"):
+        return SettlementResult.VOID
     if actual > line:
-        return SettlementResult.WIN if direction == "over" else SettlementResult.LOSS
+        return SettlementResult.WIN if side == "over" else SettlementResult.LOSS
     elif actual < line:
-        return SettlementResult.WIN if direction == "under" else SettlementResult.LOSS
+        return SettlementResult.WIN if side == "under" else SettlementResult.LOSS
     else:
         return SettlementResult.PUSH
 

@@ -7,8 +7,17 @@ from typing import Any
 
 
 def normalize_team_name(team_name: str) -> str:
+    """Collapse whitespace and capitalize lowercase words, keeping deliberate casing.
+
+    Words that already contain a capital letter (``PSG``, ``AC``, ``Saint-Germain``)
+    are kept as typed because ``str.capitalize`` would lowercase the rest of them.
+    """
     tokens = [token for token in team_name.strip().split() if token]
-    return " ".join(token.capitalize() for token in tokens) if tokens else team_name.strip()
+    return " ".join(_capitalize_word(token) for token in tokens) if tokens else team_name.strip()
+
+
+def _capitalize_word(word: str) -> str:
+    return word if any(character.isupper() for character in word) else word.capitalize()
 
 
 def normalize_match_date(match_date: str) -> str:
