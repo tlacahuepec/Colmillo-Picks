@@ -401,3 +401,23 @@ export interface CatalogRefreshJob {
   checkpoint?: string | null;
   summary?: Record<string, number> | string | null;
 }
+
+export interface GroundingAuditPlayer {
+  player: string;
+  fill_rate?: number | null;
+  source_urls_presence?: number | null;
+  critical_nulls?: number | null;
+  confidence_score?: number | string | null;
+  consistency_cv?: number | null;
+}
+
+export interface GroundingAuditResult {
+  summary: {
+    avg_field_fill_rate?: number | null;
+    avg_source_url_presence?: number | null;
+    avg_critical_null_rate?: number | null;
+  };
+  players: GroundingAuditPlayer[];
+  sources: Array<{ domain: string; count: number }>;
+  bible_expected: Array<{ source: string; present: boolean }>;
+}

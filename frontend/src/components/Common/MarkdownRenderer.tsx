@@ -1,11 +1,37 @@
 import React from "react";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { Box, Typography, Link } from "@mui/material";
+import { Box, Link } from "@mui/material";
+import { visuallyHidden } from "./visuallyHidden";
 
 interface MarkdownRendererProps {
   content?: string | null;
 }
+
+// Reports are embedded in pages that already have an <h1>, so report headings sit one level deeper
+// for assistive technology while keeping the visual scale defined below.
+const markdownComponents: Components = {
+  a: ({ node, children, ...props }) => (
+    <Link {...props} target="_blank" rel="noopener noreferrer">
+      {children}{" "}
+      <Box component="span" sx={visuallyHidden}>
+        (opens in new tab)
+      </Box>
+    </Link>
+  ),
+  h1: ({ node, ...props }) => <h1 aria-level={2} {...props} />,
+  h2: ({ node, ...props }) => <h2 aria-level={3} {...props} />,
+  h3: ({ node, ...props }) => <h3 aria-level={4} {...props} />,
+  h4: ({ node, ...props }) => <h4 aria-level={5} {...props} />,
+  h5: ({ node, ...props }) => <h5 aria-level={6} {...props} />,
+  // Overflowing content must be focusable, otherwise keyboard users cannot scroll it.
+  table: ({ node, ...props }) => (
+    <div className="table-scroll" role="region" aria-label="Report table" tabIndex={0}>
+      <table {...props} />
+    </div>
+  ),
+  pre: ({ node, ...props }) => <pre role="region" aria-label="Code block" tabIndex={0} {...props} />,
+};
 
 export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content }) => {
   if (!content) return null;
@@ -67,13 +93,15 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content }) =
             color: "#E2E8F0",
           },
         },
+        "& .table-scroll": {
+          overflowX: "auto",
+          my: 2,
+          borderRadius: "8px",
+          border: "1px solid rgba(255, 255, 255, 0.1)",
+        },
         "& table": {
           width: "100%",
           borderCollapse: "collapse",
-          my: 2,
-          borderRadius: "8px",
-          overflow: "hidden",
-          border: "1px solid rgba(255, 255, 255, 0.1)",
         },
         "& th": {
           bgcolor: "rgba(6, 182, 212, 0.15)",
@@ -100,14 +128,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content }) =
         },
       }}
     >
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        components={{
-          a: ({ node, ...props }) => (
-            <Link {...props} target="_blank" rel="noopener noreferrer" />
-          ),
-        }}
-      >
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
         {content}
       </ReactMarkdown>
     </Box>

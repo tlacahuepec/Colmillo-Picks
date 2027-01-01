@@ -67,6 +67,13 @@ def _run_next_job() -> None:
     )
 
 
+@pytest.mark.parametrize("body", ["{", "null", "[]"])
+def test_post_picks_rejects_non_object_json_before_enqueue(client, body: str) -> None:
+    response = client.post("/picks", content=body, headers={"Content-Type": "application/json"})
+    assert response.status_code == 422
+    assert api_main.jobs_module.dequeue_pick_run() is None
+
+
 def _patch_pipeline(
     monkeypatch: pytest.MonkeyPatch,
     *,

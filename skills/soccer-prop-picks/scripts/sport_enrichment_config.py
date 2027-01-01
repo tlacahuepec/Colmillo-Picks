@@ -79,16 +79,32 @@ BASKETBALL_ENRICHMENT_CONFIG = SportEnrichmentConfig(
 
 BASEBALL_ENRICHMENT_CONFIG = SportEnrichmentConfig(
     sport_id="baseball",
-    system_prompt_guidance="",
+    system_prompt_guidance=(
+        "BASEBALL-SPECIFIC GUIDANCE:\n"
+        "The scoring engine requires these exact numeric per-game fields per player:\n"
+        "- hits_per_game / hits_last5_per_game: hits\n"
+        "- tb_per_game / tb_last5_per_game: total bases\n"
+        "- runs_per_game / runs_last5_per_game: runs scored\n"
+        "- rbi_per_game / rbi_last5_per_game: runs batted in\n"
+        "- hr_per_game / hr_last5_per_game: home runs\n"
+        "- bb_per_game / bb_last5_per_game: walks (issued by a pitcher; drawn by a batter)\n"
+        "- k_per_game / k_last5_per_game: strikeouts (thrown by a pitcher; times struck out for a batter)\n"
+        "- outs_per_game / outs_last5_per_game: outs recorded by a pitcher (3 per inning)\n\n"
+        "QUALITY RULES:\n"
+        "- *_per_game is the season total before this game divided by games played.\n"
+        "- *_last5_per_game averages the 5 most recent games played before this game.\n"
+        "- Return null rather than guessing when no source can verify the value.\n\n"
+        "Return numeric values (not strings). Use null ONLY when no source can verify the value."
+    ),
     required_fields_per_market={
-        "hits": ("batting_avg", "hits_last5", "at_bats_avg"),
-        "total_bases": ("batting_avg", "slugging_pct", "total_bases_last5"),
-        "runs": ("batting_avg", "runs_last5", "obp"),
-        "rbi": ("batting_avg", "rbi_last5", "runners_in_scoring_position_avg"),
-        "strikeouts": ("k_rate", "strikeouts_last5", "pitcher_k_rate"),
-        "home_runs": ("batting_avg", "slugging_pct", "home_runs_last5"),
-        "walks": ("obp", "walks_last5", "pitcher_walk_rate"),
-        "pitcher_outs": ("pitcher_outs_avg", "pitcher_outs_last5", "pitch_count_avg"),
+        "hits": ("hits_per_game", "hits_last5_per_game"),
+        "total_bases": ("tb_per_game", "tb_last5_per_game"),
+        "runs": ("runs_per_game", "runs_last5_per_game"),
+        "rbi": ("rbi_per_game", "rbi_last5_per_game"),
+        "strikeouts": ("k_per_game", "k_last5_per_game"),
+        "home_runs": ("hr_per_game", "hr_last5_per_game"),
+        "walks": ("bb_per_game", "bb_last5_per_game"),
+        "pitcher_outs": ("outs_per_game", "outs_last5_per_game"),
     },
     field_format_rules=(),
     preferred_sources=("baseball-reference.com", "fangraphs.com"),

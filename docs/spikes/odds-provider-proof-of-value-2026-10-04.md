@@ -2,6 +2,13 @@
 
 Status: **Closed & Verified**. Resolves spikes `#248` (Basketball Structured Market Feeds) and `#250` (MLB Missing Prop Lines Scoring Rejection).
 
+> **Correction (2026-12-31).** The audit below ran without `THE_ODDS_API_KEY`, when the
+> adapter silently replayed bundled sample games and generated lines for any requested
+> player. The "100% scoring success" and "64–73 lines per game" figures therefore measure
+> sample data, not live odds. Replay is now opt-in (`TheOddsApiConfig(replay=True)`) and a
+> missing key makes prop lines unavailable. The live-odds result has not been re-measured.
+> See `docs/audits/2026-12-31-p0-remediation-handoff.md` (AUD-01).
+
 ---
 
 ## 1. Executive Summary
@@ -71,7 +78,7 @@ flowchart TD
 
 In strict compliance with [market-source-research.md](file:///C:/Users/santi/Repos/Colmillo-Picks/docs/market-source-research.md):
 - **No Scraped Odds**: Individual sportsbook pages are never scraped. Only normalized aggregator schemas (The Odds API standard) and catalog snapshot records are used.
-- **Hermetic CI & Evaluation**: The adapter operates in deterministic replay mode by default when `THE_ODDS_API_KEY` is unset, preventing unintended network costs, quota exhaustion, or external test fragility.
+- **Hermetic CI & Evaluation**: Replay is used only when explicitly requested with `TheOddsApiConfig(replay=True)`, which never calls the API, so tests incur no network cost or quota use. Without `THE_ODDS_API_KEY` the adapter reports the provider unavailable instead of replaying sample data.
 - **Quota Tracking**: In live mode, response headers `x-requests-remaining` and `x-requests-used` are recorded into adapter metrics.
 
 ---

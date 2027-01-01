@@ -1,6 +1,7 @@
 """Unit tests for TheOddsApiAdapter catalog odds provider."""
 
 import httpx
+import pytest
 
 from services.catalog.providers import (
     CatalogProvider,
@@ -22,7 +23,7 @@ def test_implements_catalog_provider_protocol():
 
 
 def test_deterministic_replay_mlb():
-    adapter = TheOddsApiAdapter(TheOddsApiConfig(api_key=None))
+    adapter = TheOddsApiAdapter(TheOddsApiConfig(replay=True))
     req = ProviderRequest(
         sport="baseball",
         resource="odds",
@@ -51,7 +52,7 @@ def test_deterministic_replay_mlb():
 
 
 def test_deterministic_replay_nba():
-    adapter = TheOddsApiAdapter(TheOddsApiConfig(api_key=None))
+    adapter = TheOddsApiAdapter(TheOddsApiConfig(replay=True))
     req = ProviderRequest(
         sport="basketball",
         resource="odds",
@@ -78,7 +79,7 @@ def test_deterministic_replay_nba():
 
 
 def test_deterministic_replay_unknown_players_in_parameters():
-    adapter = TheOddsApiAdapter(TheOddsApiConfig(api_key=None))
+    adapter = TheOddsApiAdapter(TheOddsApiConfig(replay=True))
     req = ProviderRequest(
         sport="baseball",
         resource="odds",
@@ -209,6 +210,89 @@ def test_live_http_timeout():
     assert result.status == ProviderStatus.UNAVAILABLE
     assert result.error_category == ProviderErrorCategory.TIMEOUT
     assert result.retryable is True
+
+
+@pytest.mark.parametrize(("payload", "category"), [
+    ([], ProviderErrorCategory.UNAVAILABLE),
+    ([{"home_team": "Other home", "away_team": "Other away"}], ProviderErrorCategory.UNAVAILABLE),
+    ([{"id": "one", "home_team": "Aces", "away_team": "Bears"},
+      {"id": "two", "home_team": "Aces", "away_team": "Bears"}], ProviderErrorCategory.UNAVAILABLE),
+    ({"home_team": "Other home", "away_team": "Other away"}, ProviderErrorCategory.UNAVAILABLE),
+    ({"message": "unexpected upstream envelope"}, ProviderErrorCategory.INVALID_DATA),
+    ({"home_team": "Aces", "away_team": "Bears", "bookmakers": [None]},
+     ProviderErrorCategory.INVALID_DATA),
+    ("not an event", ProviderErrorCategory.INVALID_DATA),
+])
+def test_live_odds_never_confirm_an_unrelated_or_malformed_fixture(payload, category):
+    request = ProviderRequest("baseball", "odds", "2030-01-01", parameters={
+        "home_team": "Aces", "away_team": "Bears",
+    })
+    with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(200, json=payload))) as client:
+        result = TheOddsApiAdapter(TheOddsApiConfig(api_key="fixture"), client=client).fetch(request)
+    assert result.status == ProviderStatus.UNAVAILABLE
+    assert result.error_category == category and not result.retryable
+    assert not result.facts and result.observation is None
+
+
+def test_live_odds_invalid_json_is_not_a_transport_retry():
+    with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(200, text="not json"))) as client:
+        result = TheOddsApiAdapter(TheOddsApiConfig(api_key="fixture"), client=client).fetch(
+            ProviderRequest("baseball", "odds", "2030-01-01")
+        )
+    assert (result.error_category, result.retryable) == (ProviderErrorCategory.INVALID_DATA, False)
+
+
+@pytest.mark.parametrize(("starts", "expected"), [
+    (["2030-06-09T19:00:00Z", "2030-06-09T23:30:00-04:00"], "1"),
+    (["2030-06-09T19:00:00Z"], None),
+    (["2030-06-10T12:00:00Z", "2030-06-10T20:00:00Z"], None),
+])
+def test_live_odds_select_a_single_fixture_on_the_requested_utc_day(starts, expected):
+    games = [{"id": str(i), "home_team": "Aces", "away_team": "Bears", "commence_time": start,
+              "bookmakers": [{"markets": [{"key": "h2h", "outcomes": [{"name": "Aces", "price": -110}]}]}]}
+             for i, start in enumerate(starts)]
+    with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(200, json=games))) as client:
+        result = TheOddsApiAdapter(TheOddsApiConfig(api_key="fixture"), client=client).fetch(
+            ProviderRequest("baseball", "odds", "2030-06-09", date="2030-06-10",
+                            parameters={"home_team": "Aces", "away_team": "Bears"})
+        )
+    if expected is None:
+        assert result.status == ProviderStatus.UNAVAILABLE and result.observation is None
+    else:
+        assert result.status == ProviderStatus.AVAILABLE and result.facts["event_id"] == expected
+
+
+def test_unused_malformed_market_does_not_erase_a_valid_prop():
+    game = {"id": "game", "home_team": "Aces", "away_team": "Bears", "bookmakers": [
+        {"key": "draftkings", "markets": [{"key": "player_points", "outcomes": [
+            {"name": "Over", "description": "Starter", "point": 21.5, "price": -110},
+        ]}]},
+        {"key": "other", "markets": [{"key": "unused_supplement", "outcomes": None}]},
+    ]}
+    with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(200, json=game))) as client:
+        result = TheOddsApiAdapter(TheOddsApiConfig(api_key="fixture"), client=client).fetch(
+            ProviderRequest("basketball", "odds", "2030-01-01", event_id="game")
+        )
+    assert result.status == ProviderStatus.AVAILABLE
+    quote, = result.facts["player_props"]
+    assert (quote["player_name"], quote["line"], quote["over_odds"]) == ("Starter", 21.5, -110)
+
+
+def test_live_odds_connection_loss_is_retryable_without_replay_or_automatic_retry():
+    calls = []
+
+    def offline(request):
+        calls.append(request.method)
+        raise httpx.ConnectError("fixture disconnected")
+
+    with httpx.Client(transport=httpx.MockTransport(offline)) as client:
+        result = TheOddsApiAdapter(TheOddsApiConfig(api_key="fixture"), client=client).fetch(
+            ProviderRequest("baseball", "odds", "2030-01-01")
+        )
+    assert (result.status, result.error_category, result.retryable) == (
+        ProviderStatus.UNAVAILABLE, ProviderErrorCategory.UNAVAILABLE, True,
+    )
+    assert calls == ["GET"] and not result.facts
 
 
 def test_normalize_odds_api_event_bookmaker_dedup():

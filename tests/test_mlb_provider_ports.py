@@ -51,7 +51,9 @@ class FakeLineupsProvider:
 
 
 class FakePlayerStatsProvider:
-    def get_player_stats(self, *, player_id: int, season: int | None = None) -> MLBPlayerStatsResult:
+    def get_player_stats(
+        self, *, player_id: int, season: int | None = None, group: str | None = None
+    ) -> MLBPlayerStatsResult:
         return MLBPlayerStatsResult(
             meta=MLBProviderMeta(available=True, source="fake"),
             player_id=player_id,

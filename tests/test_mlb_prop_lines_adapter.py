@@ -32,7 +32,7 @@ def test_mlb_prop_lines_adapter_conforms_to_port():
 
 
 def test_mlb_prop_lines_adapter_fetches_replay_props():
-    adapter = MLBPropLinesAdapter(provider=TheOddsApiAdapter(TheOddsApiConfig(api_key=None)))
+    adapter = MLBPropLinesAdapter(provider=TheOddsApiAdapter(TheOddsApiConfig(replay=True)))
     res = adapter.get_prop_lines(
         game_pk=12345,
         home_team="New York Yankees",
@@ -73,7 +73,7 @@ def test_mlb_collection_service_populates_prop_lines():
     mock_ballpark = MagicMock()
     mock_ballpark.get_ballpark.return_value = BallparkResult(meta=MLBProviderMeta(available=True), park_factor=1.0)
 
-    prop_adapter = MLBPropLinesAdapter(provider=TheOddsApiAdapter(TheOddsApiConfig(api_key=None)))
+    prop_adapter = MLBPropLinesAdapter(provider=TheOddsApiAdapter(TheOddsApiConfig(replay=True)))
 
     service = MLBCollectionService(
         schedule=mock_schedule,

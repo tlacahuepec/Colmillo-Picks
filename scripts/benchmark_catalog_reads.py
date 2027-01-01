@@ -121,6 +121,7 @@ def run_benchmark(iterations: int = 100, live_baseline_ms: float = 6500.0) -> in
             t1 = time.perf_counter()
             hit_latencies_ms.append((t1 - t0) * 1000.0)
             assert res.source in ("catalog", "catalog_stale"), f"Expected catalog hit, got {res.source}"
+            assert res.snapshot is not None and res.snapshot.snapshot_id == f"snap-{i % len(queries)}"
 
         # Timed cache misses
         miss_latencies_ms: list[float] = []

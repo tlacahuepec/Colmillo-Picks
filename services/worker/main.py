@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from services.api import db, jobs
-from services.api.main import _execute_pipeline_job, _execute_slate_record
+from services.api.main import _display_pick_title, _execute_pipeline_job, _execute_slate_record
 from services.diagnostics import emit, error_info, operation, stage
 
 RESOLUTION_DELAY_HOURS = 3
@@ -18,7 +18,7 @@ def _attempt_resolution(pick: db.PickRun) -> None:
     if getattr(pick, "sport", None) == "nfl":
         return
     from llm_post_match_stats import LLMPostMatchStatsProvider
-    from outcome_resolver import OutcomeResolver
+    from outcome_resolver import OutcomeResolver, build_match_description
 
     scores: list[dict[str, Any]] = json.loads(pick.scores_json) if pick.scores_json else []
     if not scores:
@@ -44,7 +44,16 @@ def _attempt_resolution(pick: db.PickRun) -> None:
         db.record_outcomes(pick_id=pick_id, outcomes=outcomes)
 
     resolver = OutcomeResolver(stats_provider=stats_provider, outcome_recorder=record_fn)
-    resolver.resolve(pick_id=pick.id, picks=picks_for_resolver)
+    resolver.resolve(
+        pick_id=pick.id,
+        picks=picks_for_resolver,
+        match_description=build_match_description(
+            title=_display_pick_title(pick),
+            sport=getattr(pick, "sport", None),
+            competition=pick.competition or getattr(pick, "league", None),
+            kickoff_utc=pick.scheduled_kickoff_utc,
+        ),
+    )
 
 
 def run_resolution_cycle() -> int:

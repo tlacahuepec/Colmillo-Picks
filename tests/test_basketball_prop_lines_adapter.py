@@ -7,7 +7,7 @@ from services.catalog.odds_provider import TheOddsApiAdapter, TheOddsApiConfig
 
 
 def test_basketball_prop_lines_adapter_fetches_replay():
-    adapter = BasketballPropLinesAdapter(provider=TheOddsApiAdapter(TheOddsApiConfig(api_key=None)))
+    adapter = BasketballPropLinesAdapter(provider=TheOddsApiAdapter(TheOddsApiConfig(replay=True)))
     players = [
         {"player_name": "Shai Gilgeous-Alexander", "team": "OKC"},
         {"player_name": "Tyrese Haliburton", "team": "IND"},
@@ -38,7 +38,7 @@ def test_basketball_prop_lines_adapter_empty_players():
 
 
 def test_basketball_module_scores_with_prop_lines_adapter():
-    adapter = BasketballPropLinesAdapter(provider=TheOddsApiAdapter(TheOddsApiConfig(api_key=None)))
+    adapter = BasketballPropLinesAdapter(provider=TheOddsApiAdapter(TheOddsApiConfig(replay=True)))
     players = [
         {
             "player_name": "Shai Gilgeous-Alexander",

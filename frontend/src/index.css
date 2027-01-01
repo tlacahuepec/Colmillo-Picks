@@ -1,6 +1,5 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap');
-
 :root {
+  color-scheme: dark;
   --bg-canvas: #070B14;
   --bg-panel: #0D1322;
   --bg-card: #131B2E;

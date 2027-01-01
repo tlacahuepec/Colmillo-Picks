@@ -16,28 +16,13 @@ import {
   XCircle,
   HelpCircle,
   ExternalLink,
-} from "lucide-react";
+} from "../Common/icons";
 import { AvailabilityBadge, SlateRankedCandidate } from "../../api/types";
+import { formatDateTime } from "../../utils/format";
 
 export interface SlateCandidateCardProps {
   candidate: SlateRankedCandidate;
   badge?: AvailabilityBadge;
-}
-
-function formatKickoffLocal(kickoffUtc?: string | null): string {
-  if (!kickoffUtc) return "—";
-  try {
-    const dt = new Date(kickoffUtc);
-    return dt.toLocaleString(undefined, {
-      month: "short",
-      day: "numeric",
-      hour: "numeric",
-      minute: "2-digit",
-      hour12: true,
-    });
-  } catch {
-    return kickoffUtc;
-  }
 }
 
 function confidenceColor(conf: string | number): "success" | "warning" | "error" | "default" {
@@ -54,7 +39,7 @@ export const SlateCandidateCard: React.FC<SlateCandidateCardProps> = ({ candidat
 
   const home = candidate.source_match?.home_team;
   const away = candidate.source_match?.away_team;
-  const kickoff = formatKickoffLocal(candidate.source_match?.kickoff_utc);
+  const kickoff = formatDateTime(candidate.source_match?.kickoff_utc);
   const matchStr = home && away ? `${home} vs ${away} — ${kickoff}` : "";
 
   // Availability badge classification
@@ -93,6 +78,7 @@ export const SlateCandidateCard: React.FC<SlateCandidateCardProps> = ({ candidat
 
   return (
     <Paper
+      component="li"
       elevation={0}
       data-testid={`candidate-card-${candidate.rank}`}
       sx={{
@@ -108,11 +94,11 @@ export const SlateCandidateCard: React.FC<SlateCandidateCardProps> = ({ candidat
     >
       <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 1 }}>
         <Box sx={{ display: "flex", alignItems: "center", gap: 1.5 }}>
-          <Typography variant="h6" sx={{ fontWeight: 800, color: "#06B6D4", minWidth: 36 }}>
+          <Typography variant="h6" component="span" sx={{ fontWeight: 800, color: "#06B6D4", minWidth: 36 }}>
             #{candidate.rank}
           </Typography>
           <Box>
-            <Typography variant="subtitle1" sx={{ fontWeight: 800, color: "#FFF" }}>
+            <Typography variant="subtitle1" component="h3" sx={{ fontWeight: 800, color: "#FFF" }}>
               {player} — {market} {candidate.line != null ? candidate.line : ""} {candidate.direction || ""}
             </Typography>
             {matchStr && (
@@ -128,7 +114,7 @@ export const SlateCandidateCard: React.FC<SlateCandidateCardProps> = ({ candidat
             <Typography variant="caption" sx={{ color: "text.secondary", display: "block" }}>
               Score
             </Typography>
-            <Typography variant="subtitle2" sx={{ fontWeight: 800, color: "#06B6D4" }}>
+            <Typography variant="subtitle2" component="span" sx={{ display: "block", fontWeight: 800, color: "#06B6D4" }}>
               {candidate.normalized_score?.toFixed(0)}
             </Typography>
           </Box>
@@ -169,6 +155,7 @@ export const SlateCandidateCard: React.FC<SlateCandidateCardProps> = ({ candidat
                   target="_blank"
                   rel="noreferrer"
                   size="small"
+                  aria-label={`Open ${player} on ${badge.platform} (opens in new tab)`}
                   sx={{ minWidth: 32, p: 0.5 }}
                 >
                   <ExternalLink size={14} />

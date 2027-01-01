@@ -103,6 +103,8 @@ class MLBProbablePitcher:
     innings_pitched_season: float | None = None
     last_start_date: str | None = None
     days_rest: int | None = None
+    # Validated per-game scorer inputs from MLB StatsAPI (see mlb_player_stats).
+    rate_stats: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass
@@ -112,6 +114,7 @@ class MLBBattingOrderSlot:
     player_id: int | None = None
     handedness: str | None = None
     field_position: str | None = None
+    rate_stats: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass
