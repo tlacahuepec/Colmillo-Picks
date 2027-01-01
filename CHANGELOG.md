@@ -19,17 +19,36 @@ adheres to [Semantic Versioning](https://semver.org/).
 - Standalone benchmark tool `scripts/benchmark_catalog_reads.py` measuring cache hit lookup latency (~1.2ms p50, 1.4ms p95, >5,000x speedup over live LLM generation).
 - Type-checking gate expansion in Pyright to cover `services/diagnostics.py`, `services/api/`, and `services/worker/` with zero errors (#359, #360).
 - Schema regression test suite in `tests/api/test_db_schema.py` ensuring declarative model refactoring maintains exact table schema.
+- Accessibility foundations for the React UI: skip link, tab panel linked to the selected tab, one `<h1>` per screen, labelled selects and sliders, named per-row actions, polite live regions for results and progress, and shared `PageHeader`, `StatusRegion`, `ProgressBanner`, `LoadingBlock`, `SelectableList`, `JsonBlock` and decorative-icon components in `frontend/src/components/Common/`.
+- Keyboard-operable run, slate and operation lists (`aria-current` on the selected row), focusable report tables and code blocks, and "(opens in new tab)" hints on external links.
+- Header API status that distinguishes *API Optimal*, *API Offline* and *API key rejected*, re-checks every 60 seconds and on browser online/offline events, and opens a new connection settings dialog with URL validation, show/hide key and a two-step "clear saved drafts" confirmation.
+- React 19 error handling: root `onCaughtError`/`onUncaughtError`/`onRecoverableError` reporting, per-screen error boundaries that keep the rest of the app usable, a "new version available" reload prompt for stale lazy chunks, and per-tab document titles through `<title>`.
+- Frontend regression suites: axe-core accessibility checks for every screen (`frontend/src/a11y.test.tsx`), WCAG AA contrast guards for the theme (`frontend/src/theme/theme.test.ts`), and unit tests for the API client resilience layer, formatters, safe storage, downloads and navigation.
 
 ### Changed
 - Consolidated dependency updates across runtime packages (FastAPI >=0.142.2, SQLAlchemy >=2.0.52, Streamlit >=1.64.0, LangChain-Core >=1.6.2), dev tooling (Ruff 0.16.6), and CI GitHub Actions (checkout@v7, setup-python@v7, setup-buildx-action@v4, login-action@v4, build-push-action@v7).
 - Wired `CatalogFirstReader` into slate orchestration dependencies in `services/api/main.py` with configurable rollout modes (`COLMILLO_CATALOG_READ_MODE`: `shadow` default, `catalog_first`, `live`) recording telemetry in match runs.
 - Migrated SQLAlchemy declarative models (`PickRun`, `PickOutcome`, `PickJob`, `SlateRun`, `SlateJob`) in `services/api/db.py` to modern SQLAlchemy 2.0 `Mapped[T] = mapped_column(...)` annotations (#360).
 - Made `LLMPostMatchStatsProvider` compatible with both positional and keyword argument `generate_structured` signatures.
+- Frontend screens load lazily and framework code is split into `vendor-react` and `vendor-mui` chunks, cutting the initial JavaScript from a single 879 kB chunk to about 639 kB of cacheable files and removing the 500 kB build warning.
+- Dark theme meets WCAG AA contrast (disabled text, primary button text, red status chips), adds a global keyboard focus ring and honours `prefers-reduced-motion`.
+- Frontend API client adds request timeouts (30 seconds; 5 minutes for discovery, availability, audits and exports), a typed `ApiError` (`http`, `network`, `timeout`, `parse`), a "try again in N seconds" message for `429`, URL-encoded path and query values, and guarded `localStorage` access.
+- Dates, durations, percentages and counts use shared formatters that show `—` instead of `Invalid Date` or `NaN`.
+- Grounding Audit shows an indeterminate progress indicator instead of simulated progress, and the History page-size slider reloads the list when the thumb is released rather than on every step.
+- `frontend/nginx.conf` serves hashed `/assets/` as immutable, serves `index.html` as `no-cache`, and returns 404 for missing assets instead of the app shell.
 
 ### Fixed
 - Fixed silent `ImportError` in worker outcome resolution caused by importing nonexistent `get_llm_client` from `llm.client` (#359).
 - MLB and basketball picks no longer use invented odds. Without `THE_ODDS_API_KEY`, `TheOddsApiAdapter` previously replayed bundled sample games and generated lines for any requested player, labelled as sportsbook offers. It now reports the provider unavailable, and replay requires `TheOddsApiConfig(replay=True)` (AUD-01).
 - MLB scoring now receives player statistics. `MLBCollectionService` never called its player-stats port, so every MLB pick was scored without statistics and its direction defaulted to over. It now fetches each lineup batter's hitting stats and each probable pitcher's pitching stats from MLB StatsAPI, attaches them only when the person ID and name match, and maps them to the scorer's `*_per_game` and `*_last5_per_game` inputs (`mlb_player_stats.py`). Invalid values are dropped, not defaulted. `data_quality.stats_status` reports `ok`, `partial` or `unavailable` instead of a hard-coded `ok`. Baseball Gemini enrichment now asks for the same field names (AUD-02).
+- Fixed `frontend/nginx.conf` not proxying `/stats` or `/availability`, so the Docker UI received `index.html` for hit-rate and availability requests.
+- Fixed the header showing "API Optimal" while every data request failed with 401, because `/healthz` does not require the API key; a rejected key now shows *API key rejected* and opens the connection settings.
+- Fixed Generate stopping its poll before fetching the finished report, which stranded the screen when that fetch failed; it now keeps watching until the report loads.
+- Fixed Catalog refresh polling only while a job was `running` (a `queued` job counted as finished), failing on a single transient poll error, and continuing after leaving the screen.
+- Fixed slow responses overwriting newer results in History, Diagnostics and Catalog after quick selection or filter changes.
+- Fixed Diagnostics inventing a "3 ms" duration for operations without a recorded duration, and downloaded reports leaking their object URLs.
+- Fixed History printing a stray `0` under the win rate when a run had no pushes or voids.
+- Fixed the UI crashing in browsers that block `localStorage`.
 
 ## [0.9.0] — 2026-09-12
 

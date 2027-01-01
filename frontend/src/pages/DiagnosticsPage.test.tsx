@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { render, screen, fireEvent, waitFor, within, act } from "@testing-library/react";
 import React from "react";
 import { diagnosticEventTime, DiagnosticsPage } from "./DiagnosticsPage";
 import { api } from "../api/client";
@@ -8,6 +8,7 @@ vi.mock("../api/client", () => ({
   api: {
     listDiagnostics: vi.fn(),
     getDiagnosticDetail: vi.fn(),
+    getDiagnosticEvents: vi.fn(),
     exportDiagnostic: vi.fn(),
     getDiagnosticHealth: vi.fn(),
   },
@@ -163,5 +164,149 @@ describe("DiagnosticsPage Component (ISSUE-13)", () => {
   it("accepts the backend event timestamp field and legacy timestamp field", () => {
     expect(diagnosticEventTime({ event: "discover", level: "INFO", ts: "2026-09-13T12:00:00Z" })).toBe("2026-09-13T12:00:00Z");
     expect(diagnosticEventTime({ event: "discover", level: "INFO", timestamp: "2026-09-13T12:00:01Z" })).toBe("2026-09-13T12:00:01Z");
+  });
+});
+
+describe("DiagnosticsPage accessibility and resilience", () => {
+  const createObjectURL = vi.fn(() => "blob:diagnostic");
+  const revokeObjectURL = vi.fn();
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    Object.defineProperty(URL, "createObjectURL", { value: createObjectURL, configurable: true, writable: true });
+    Object.defineProperty(URL, "revokeObjectURL", { value: revokeObjectURL, configurable: true, writable: true });
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    vi.mocked(api.getDiagnosticHealth).mockResolvedValue({ healthy: true, queue_depth: 0, counters: {} } as any);
+    vi.mocked(api.listDiagnostics).mockImplementation((params: any) =>
+      Promise.resolve({ items: params?.parent_operation_id ? [] : mockOperations, limit: 20, offset: 0, has_more: false } as any)
+    );
+    vi.mocked(api.getDiagnosticDetail).mockImplementation(async (id: string) => {
+      const operation = mockOperations.find((op) => op.operation_id === id) ?? mockOperations[0];
+      return { operation, events: operation.events, completeness: { status: "complete", complete: true, has_more: false } } as any;
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("starts with a level-one heading and labels the search box and filters", async () => {
+    render(<DiagnosticsPage />);
+
+    expect(screen.getByRole("heading", { level: 1, name: "Diagnostics Hub" })).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Search by Operation ID, Pick ID or Slate ID" })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: /^Sport/ })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: /^Outcome/ })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 2, name: "Operation Summary" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { level: 4 })).not.toBeInTheDocument();
+  });
+
+  it("lets keyboard users pick an operation from the table and marks the current one", async () => {
+    render(<DiagnosticsPage />);
+
+    const table = await screen.findByRole("table", { name: "Diagnostic operations" });
+    const first = within(table).getByRole("button", { name: "NY Knicks vs SA Spurs" });
+    const second = within(table).getByRole("button", { name: /SOCCER run/ });
+    await waitFor(() => expect(first).toHaveAttribute("aria-current", "true"));
+
+    fireEvent.click(second);
+
+    await waitFor(() => expect(api.getDiagnosticDetail).toHaveBeenLastCalledWith("op-test-102"));
+    expect(second).toHaveAttribute("aria-current", "true");
+    expect(first).not.toHaveAttribute("aria-current");
+    expect(api.getDiagnosticDetail).toHaveBeenCalledTimes(2);
+  });
+
+  it("never invents a 3 ms duration for events that recorded none", async () => {
+    const operation = {
+      ...mockOperations[0],
+      events: [
+        { event: "discover", stage: "discovery", level: "INFO", ts: "2026-09-13T12:00:00.100Z" },
+        { event: "score", stage: "scoring", level: "INFO", duration_ms: 0, ts: "2026-09-13T12:00:00.200Z" },
+      ],
+    };
+    vi.mocked(api.getDiagnosticDetail).mockResolvedValue({ operation, events: operation.events, completeness: { status: "complete" } } as any);
+    render(<DiagnosticsPage />);
+
+    expect(await screen.findByText("discovery")).toBeInTheDocument();
+    expect(screen.queryByText("3 ms")).not.toBeInTheDocument();
+    expect(screen.getByText("0 ms")).toBeInTheDocument();
+  });
+
+  it("shows a dash instead of 'Invalid Date' when the start time is unreadable", async () => {
+    const operation = { ...mockOperations[0], started_at: "garbage" };
+    vi.mocked(api.getDiagnosticDetail).mockResolvedValue({ operation, events: [], completeness: { status: "complete" } } as any);
+    render(<DiagnosticsPage />);
+
+    expect(await screen.findByText(/Started:/)).toBeInTheDocument();
+    expect(screen.queryByText(/Invalid Date/)).not.toBeInTheDocument();
+  });
+
+  it("reports a failure to load more retained events instead of failing silently", async () => {
+    vi.mocked(api.getDiagnosticDetail).mockResolvedValue({
+      operation: mockOperations[0],
+      events: mockOperations[0].events,
+      completeness: { status: "truncated", complete: false, has_more: true },
+    } as any);
+    vi.mocked(api.getDiagnosticEvents).mockRejectedValue(new Error("Events unavailable"));
+    render(<DiagnosticsPage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Load more retained events" }));
+
+    expect(await screen.findByText(/Could not load more events: Events unavailable/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Load more retained events" })).toBeEnabled();
+  });
+
+  it("releases the temporary download URL after the report is saved", async () => {
+    vi.mocked(api.exportDiagnostic).mockResolvedValue(new Blob(["PK"], { type: "application/zip" }) as any);
+    render(<DiagnosticsPage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /Sanitized Report/i }));
+
+    await waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(revokeObjectURL).toHaveBeenCalledWith("blob:diagnostic"), { timeout: 3000 });
+    expect(screen.queryByText(/JSON summary was downloaded/)).not.toBeInTheDocument();
+  });
+
+  it("tells the user when the ZIP export failed and a JSON summary was saved instead", async () => {
+    vi.mocked(api.exportDiagnostic).mockRejectedValue(new Error("Export unavailable"));
+    render(<DiagnosticsPage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /Sanitized Report/i }));
+
+    expect(await screen.findByText(/ZIP export was unavailable, so a JSON summary was downloaded instead/)).toBeInTheDocument();
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores a slow, outdated operations response after the filter changed", async () => {
+    let releaseFirst: (value: unknown) => void = () => {};
+    vi.mocked(api.listDiagnostics)
+      .mockImplementationOnce(() => new Promise((resolve) => (releaseFirst = resolve)) as any)
+      .mockImplementation((params: any) =>
+        Promise.resolve({ items: params?.parent_operation_id ? [] : [{ ...mockOperations[1], operation_id: "op-failed-only" }], limit: 20, offset: 0, has_more: false } as any)
+      );
+    render(<DiagnosticsPage />);
+
+    fireEvent.mouseDown(screen.getByRole("combobox", { name: /^Outcome/ }));
+    fireEvent.click(await screen.findByRole("option", { name: "Failed" }));
+    expect(await screen.findByRole("button", { name: /SOCCER run · op-faile/ })).toBeInTheDocument();
+
+    await act(async () => releaseFirst({ items: mockOperations, limit: 20, offset: 0, has_more: false }));
+
+    expect(screen.queryByRole("button", { name: "NY Knicks vs SA Spurs" })).not.toBeInTheDocument();
+  });
+
+  it("unlocks the admin view with Enter and keeps the key out of autofill", async () => {
+    render(<DiagnosticsPage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /Admin Unlock/i }));
+    const keyField = await screen.findByLabelText("Admin API Key");
+    expect(keyField).toHaveAttribute("autocomplete", "off");
+
+    fireEvent.change(keyField, { target: { value: "admin-secret" } });
+    fireEvent.submit(keyField.closest("form")!);
+
+    expect(await screen.findByRole("button", { name: /Admin Active/i })).toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: "Admin telemetry" })).toBeInTheDocument();
   });
 });

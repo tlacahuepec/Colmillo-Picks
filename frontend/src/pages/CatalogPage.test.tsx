@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { render, screen, fireEvent, waitFor, within, act } from "@testing-library/react";
 import React from "react";
 import { CatalogPage } from "./CatalogPage";
 import { api } from "../api/client";
@@ -153,5 +153,166 @@ describe("CatalogPage Component (ISSUE-14)", () => {
     await waitFor(() => {
       expect(api.updateCatalogSport).toHaveBeenCalledWith("tennis", true);
     });
+  });
+});
+
+describe("CatalogPage accessibility", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(api.listCatalogEvents).mockResolvedValue({ items: mockEvents, limit: 100, offset: 0, catalog: mockHealth as any } as any);
+    vi.mocked(api.getCatalogSnapshot).mockResolvedValue(mockSnapshot as any);
+    vi.mocked(api.listCatalogSettings).mockResolvedValue({ items: [
+      { sport: "baseball", enabled: true, retained_events: 0, discovered_at: "2026-09-19T00:00:00Z", updated_at: "2026-09-19T00:00:00Z" },
+    ] });
+  });
+
+  it("starts with a level-one heading and labels the filter, tables and sport list", async () => {
+    render(<CatalogPage />);
+
+    expect(screen.getByRole("heading", { level: 1, name: "Daily Sports Intelligence Catalog" })).toBeInTheDocument();
+    expect(await screen.findByRole("combobox", { name: /^Sport/ })).toBeInTheDocument();
+    expect(await screen.findByRole("table", { name: "Catalog events" })).toBeInTheDocument();
+    expect(screen.getByRole("list", { name: "Catalog sports" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2, name: "Events Catalog" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { level: 4 })).not.toBeInTheDocument();
+  });
+
+  it("names each snapshot button after its event and opens a labelled dialog", async () => {
+    render(<CatalogPage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Inspect Snapshot for Arsenal vs Chelsea" }));
+
+    const dialog = await screen.findByRole("dialog", { name: "Canonical Snapshot Inspection" });
+    expect(within(dialog).getByRole("table", { name: "Prediction markets" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("table", { name: "Field freshness" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("link", { name: "View source (opens in new tab)" })).toHaveAttribute("href", "https://fanaticsmarkets.com/");
+  });
+
+  it("does not request the same snapshot twice when the button is pressed repeatedly", async () => {
+    render(<CatalogPage />);
+    const button = await screen.findByRole("button", { name: "Inspect Snapshot for Arsenal vs Chelsea" });
+
+    fireEvent.click(button);
+    fireEvent.click(button);
+
+    await screen.findByRole("dialog", { name: "Canonical Snapshot Inspection" });
+    expect(api.getCatalogSnapshot).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a dash instead of 'Invalid Date' for an unreadable kickoff time", async () => {
+    vi.mocked(api.listCatalogEvents).mockResolvedValue({ items: [{ ...mockEvents[0], start_time: "garbage" }], limit: 100, offset: 0, catalog: mockHealth as any } as any);
+    render(<CatalogPage />);
+
+    await screen.findByText("Arsenal vs Chelsea");
+    expect(screen.queryByText(/Invalid Date/)).not.toBeInTheDocument();
+  });
+
+  it("ignores a slow, outdated event list after the sport filter changed again", async () => {
+    let releaseSlow: (value: unknown) => void = () => {};
+    const catalogResponse = (eventId: string) => ({ items: [{ ...mockEvents[0], event_id: eventId }], limit: 100, offset: 0, catalog: mockHealth as any } as any);
+    vi.mocked(api.listCatalogEvents)
+      .mockResolvedValueOnce(catalogResponse("initial:event"))
+      .mockImplementationOnce(() => new Promise((resolve) => (releaseSlow = resolve)) as any)
+      .mockResolvedValueOnce(catalogResponse("final:event"));
+    render(<CatalogPage />);
+    await screen.findByText("initial:event");
+
+    fireEvent.mouseDown(screen.getByRole("combobox", { name: /^Sport/ }));
+    fireEvent.click(await screen.findByRole("option", { name: "BASEBALL" }));
+    fireEvent.mouseDown(screen.getByRole("combobox", { name: /^Sport/ }));
+    fireEvent.click(await screen.findByRole("option", { name: "All Sports" }));
+    expect(await screen.findByText("final:event")).toBeInTheDocument();
+
+    await act(async () => releaseSlow(catalogResponse("stale:event")));
+
+    expect(screen.queryByText("stale:event")).not.toBeInTheDocument();
+    expect(screen.getByText("final:event")).toBeInTheDocument();
+  });
+});
+
+describe("CatalogPage refresh reliability", () => {
+  const running = { job_id: "job-1", run_date: "2026-09-15", state: "running" } as const;
+  const finished = { job_id: "job-1", run_date: "2026-09-15", state: "success", summary: { snapshots: 1, market_observations: 2 } } as const;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+    vi.mocked(api.listCatalogEvents).mockResolvedValue({ items: mockEvents, limit: 100, offset: 0, catalog: mockHealth as any } as any);
+    vi.mocked(api.listCatalogSettings).mockResolvedValue({ items: [] });
+    vi.mocked(api.refreshCatalog).mockResolvedValue({ job_id: "job-1", status: "queued", run_date: "2026-09-15" });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+
+  async function startRefresh() {
+    const view = render(<CatalogPage />);
+    await advance(0);
+    fireEvent.click(screen.getByRole("button", { name: /Refresh Today's Intelligence/i }));
+    await advance(0);
+    return view;
+  }
+
+  it("keeps polling through queued and running states until the job finishes", async () => {
+    vi.mocked(api.getCatalogJob)
+      .mockResolvedValueOnce({ ...running, state: "queued" } as any)
+      .mockResolvedValueOnce(running as any)
+      .mockResolvedValue(finished as any);
+
+    await startRefresh();
+    expect(screen.getByRole("button", { name: /Refreshing/ })).toBeDisabled();
+    expect(screen.queryByText(/Refresh success/)).not.toBeInTheDocument();
+
+    await advance(2000);
+
+    expect(screen.getByText(/Refresh success.*Saved 1 snapshots/)).toBeInTheDocument();
+    expect(api.getCatalogJob).toHaveBeenCalledTimes(3);
+    expect(screen.getByRole("button", { name: /Refresh Today's Intelligence/i })).toBeEnabled();
+  });
+
+  it("treats a single failed status check as transient", async () => {
+    vi.mocked(api.getCatalogJob).mockRejectedValueOnce(new Error("Network blip")).mockResolvedValue(finished as any);
+
+    await startRefresh();
+    await advance(1000);
+
+    expect(screen.getByText(/Refresh success/)).toBeInTheDocument();
+    expect(screen.queryByText("Network blip")).not.toBeInTheDocument();
+  });
+
+  it("gives up with the underlying error after repeated failed status checks", async () => {
+    vi.mocked(api.getCatalogJob).mockRejectedValue(new Error("Backend gone"));
+
+    await startRefresh();
+    await advance(2000);
+
+    expect(screen.getByText("Backend gone")).toBeInTheDocument();
+    expect(api.getCatalogJob).toHaveBeenCalledTimes(3);
+    expect(screen.getByRole("button", { name: /Refresh Today's Intelligence/i })).toBeEnabled();
+  });
+
+  it("stops polling when the page is closed", async () => {
+    vi.mocked(api.getCatalogJob).mockResolvedValue(running as any);
+
+    const view = await startRefresh();
+    expect(api.getCatalogJob).toHaveBeenCalledTimes(1);
+
+    view.unmount();
+    await advance(10_000);
+
+    expect(api.getCatalogJob).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops waiting after a long time and explains that the job continues in the background", async () => {
+    vi.mocked(api.getCatalogJob).mockResolvedValue(running as any);
+
+    await startRefresh();
+    await advance(600_000);
+
+    expect(screen.getByText(/still running in the background/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Refresh Today's Intelligence/i })).toBeEnabled();
   });
 });

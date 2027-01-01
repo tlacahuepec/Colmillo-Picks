@@ -68,6 +68,15 @@ Ruff targets Python 3.11 and uses a 100-character formatting policy. CI
 explicitly enforces import and syntax/error rules; existing `E501` debt is
 tracked for a dedicated remediation rather than being hidden by a bulk rewrite.
 
+The React UI has its own checks, which CI also runs:
+
+```bash
+cd frontend
+npm ci
+npm run build   # type-checks with tsc, then bundles with Vite
+npm test        # Vitest + React Testing Library, including the axe accessibility suite
+```
+
 ### Setup
 
 ```bash
@@ -128,13 +137,24 @@ Then open:
 - **Legacy UI (Deprecated):** http://localhost:8501
 - **API docs (Swagger):** http://localhost:8000/docs
 
+### Frontend accessibility and reliability
+
+The React UI targets WCAG 2.2 AA, and the conventions below are enforced by tests so they do not regress:
+
+- **Structure:** each screen renders one `<h1>` through `PageHeader`; `AppShell` provides the skip link, landmarks and a tab panel linked to the selected tab. Form controls, sliders and selects are labelled, and results and progress are announced through polite live regions (`StatusRegion`).
+- **Icons:** import icons from `src/components/Common/icons.tsx`, which hides them from assistive technology; the UI never relies on an icon alone.
+- **Keyboard and contrast:** the theme provides a visible focus ring for every control. `src/theme/theme.test.ts` fails when a palette change drops text below 4.5:1, and `src/a11y.test.tsx` runs axe-core against every screen (jsdom cannot compute contrast, so contrast is checked numerically in the theme test).
+- **Resilience:** pages load lazily and sit behind error boundaries, so one crashed screen leaves the rest usable and a stale deployment offers a reload. API calls time out, `429` responses say when to retry, and failures surface as a typed `ApiError`. The header reports *API Optimal*, *API Offline* or *API key rejected*, and links to the connection settings dialog, which stores `COLMILLO_API_URL` and `COLMILLO_API_KEY` in the browser's `localStorage`.
+
 ## Project structure
 
 ```
 frontend/                        Modern React 19 + MUI v6 web app (Vite)
-  src/pages/                     6 full-parity screens (Best Today, Generate, History, Audit, Diagnostics, Catalog)
-  src/theme/                     Obsidian sports-intelligence dark theme
-  src/api/                       Full TypeScript client & schemas
+  src/pages/                     6 full-parity screens (Best Today, Generate, History, Audit, Diagnostics, Catalog), lazy-loaded
+  src/components/Common/         Shared accessible building blocks (PageHeader, StatusRegion, ErrorBoundary, SelectableList, icons)
+  src/components/Layout/         App shell (skip link, tabs, API status) and connection settings dialog
+  src/theme/                     Obsidian sports-intelligence dark theme (WCAG AA contrast guarded by tests)
+  src/api/                       Full TypeScript client & schemas (timeouts, typed ApiError, connection settings)
 skills/soccer-prop-picks/
   scripts/
     run_match_pick_pipeline.py   CLI entry point
