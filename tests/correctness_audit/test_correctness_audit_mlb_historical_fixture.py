@@ -7,64 +7,16 @@ checks do not depend on the replay behaviour covered by AUD-01.
 
 from __future__ import annotations
 
-import json
-
-import httpx
 import pytest
 
 from baseball_module import BaseballModule
-from mlb_collection import MLBCollectionService
-from mlb_prop_lines_adapter import MLBPropLinesAdapter
-from mlb_statsapi_adapter import (
-    StatsAPIBallparkAdapter,
-    StatsAPIBullpenAdapter,
-    StatsAPIConfig,
-    StatsAPILineupsAdapter,
-    StatsAPIPitcherAdapter,
-    StatsAPIPlayerStatsAdapter,
-    StatsAPIScheduleAdapter,
-    StatsAPISplitsAdapter,
-    StatsAPIWeatherAdapter,
-)
-from tests.conftest import REPO_ROOT
 from tests.correctness_audit.catalog_fakes import EchoHitsOddsProvider
-
-MLB_FIXTURES = REPO_ROOT / "tests" / "fixtures" / "mlb"
-
-
-def _recorded_statsapi(request: httpx.Request) -> httpx.Response:
-    path, query = request.url.path, str(request.url.query)
-    if "schedule" in path:
-        name = "schedule_with_pitchers.json"
-    elif "feed/live" in path:
-        name = "game_feed_live.json"
-    elif "venues" in path:
-        name = "venue.json"
-    elif "roster" in path:
-        name = "team_roster.json"
-    elif "people" in path:
-        name = "player_stats_pitcher.json" if "pitching" in query else "player_stats_batter.json"
-    else:
-        return httpx.Response(404)
-    return httpx.Response(200, json=json.loads((MLB_FIXTURES / name).read_text(encoding="utf-8")))
+from tests.correctness_audit.recorded_statsapi import recorded_collection_service
 
 
 @pytest.fixture
 def yankees_red_sox_inputs() -> tuple[BaseballModule, dict]:
-    client = httpx.Client(transport=httpx.MockTransport(_recorded_statsapi))
-    config = StatsAPIConfig()
-    service = MLBCollectionService(
-        schedule=StatsAPIScheduleAdapter(client=client, config=config),
-        pitchers=StatsAPIPitcherAdapter(client=client, config=config),
-        lineups=StatsAPILineupsAdapter(client=client, config=config),
-        player_stats=StatsAPIPlayerStatsAdapter(client=client, config=config),
-        splits=StatsAPISplitsAdapter(client=client, config=config),
-        bullpen=StatsAPIBullpenAdapter(client=client, config=config),
-        weather=StatsAPIWeatherAdapter(client=client, config=config),
-        ballpark=StatsAPIBallparkAdapter(client=client, config=config),
-        prop_lines=MLBPropLinesAdapter(provider=EchoHitsOddsProvider([])),
-    )
-    module = BaseballModule(collection_service=service)
+    module = BaseballModule(collection_service=recorded_collection_service(odds_provider=EchoHitsOddsProvider([])))
     inputs = module.collect_inputs(
         home_team="New York Yankees", away_team="Boston Red Sox", match_date="2026-06-15", league="mlb"
     )
