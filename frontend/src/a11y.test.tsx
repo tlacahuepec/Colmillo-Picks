@@ -127,6 +127,7 @@ function arrangeApi() {
     catalog: { available: true, path: "data/catalog.db", events: 1, snapshots: 1, observations: 1, raw_archives: 1 },
   } as any);
   vi.mocked(api.listCatalogSettings).mockResolvedValue({ items: [{ sport: "baseball", enabled: true, retained_events: 0, discovered_at: "2026-09-19T00:00:00Z", updated_at: "2026-09-19T00:00:00Z" }] });
+  vi.mocked(api.listCatalogLeaguePriorities).mockResolvedValue({ items: [{ sport: "soccer", league: "premier_league", priority: 89, updated_at: "2026-09-19T00:00:00Z" }] });
   vi.mocked(api.getCatalogSnapshot).mockResolvedValue(catalogSnapshot as any);
 }
 

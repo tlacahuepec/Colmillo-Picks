@@ -329,7 +329,7 @@ export const CatalogPage: React.FC = () => {
       </Card>
 
       <Card sx={{ p: 2.5, bgcolor: "background.paper" }}>
-        <Typography variant="h6" sx={{ fontWeight: 700 }}>League priority for suggestions</Typography>
+        <Typography variant="h6" component="h2" sx={{ fontWeight: 700 }}>League priority for suggestions</Typography>
         <Typography variant="body2" sx={{ color: "text.secondary", mb: 2 }}>
           Higher numbers are considered first within the same sport when discovering matches and generating Best Today. Unlisted leagues rank at 0.
         </Typography>
@@ -347,7 +347,7 @@ export const CatalogPage: React.FC = () => {
                 const key = `${item.sport}/${item.league}`;
                 return <TableRow key={key} hover>
                   <TableCell>{item.sport}</TableCell><TableCell>{item.league}</TableCell>
-                  <TableCell><TextField size="small" type="number" value={priorityDrafts[key] ?? String(item.priority)} onChange={(event) => setPriorityDrafts((current) => ({ ...current, [key]: event.target.value }))} inputProps={{ min: 0, max: 100, step: 1 }} sx={{ width: 110 }} /></TableCell>
+                  <TableCell><TextField size="small" type="number" value={priorityDrafts[key] ?? String(item.priority)} onChange={(event) => setPriorityDrafts((current) => ({ ...current, [key]: event.target.value }))} inputProps={{ min: 0, max: 100, step: 1, "aria-label": `Priority for ${item.sport} ${item.league}` }} sx={{ width: 110 }} /></TableCell>
                   <TableCell><Box sx={{ display: "flex", gap: 1 }}><Button size="small" onClick={() => void handleSaveLeaguePriority(item.sport, item.league, priorityDrafts[key] ?? String(item.priority))} disabled={savingPriority !== null}>Save</Button><Button size="small" color="warning" onClick={() => void handleDeleteLeaguePriority(item.sport, item.league)} disabled={savingPriority !== null}>Remove</Button></Box></TableCell>
                 </TableRow>;
               })}
