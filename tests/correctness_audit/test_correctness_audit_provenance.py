@@ -3,9 +3,8 @@
 Each test names its finding (AUD-xx) from
 docs/audits/2026-12-31-correctness-audit-phase-two.md. Defects that need a
 product or scoring decision are expressed as the invariant the product should
-meet and marked ``xfail``; ``strict=True`` where the code belongs to the pick
-pipeline, ``strict=False`` where the fix belongs to another branch's files.
-Characterization tests pin current policy so any change to it is deliberate.
+meet and marked ``xfail(strict=True)``. AUD-01 is fixed in services/catalog,
+so its tests assert the fixed behaviour. Characterization tests pin current policy so any change to it is deliberate.
 """
 
 from __future__ import annotations
@@ -34,12 +33,6 @@ from tests.correctness_audit.catalog_fakes import StaticOddsProvider
 ARSENAL_LIVERPOOL = MatchInputRequest(
     home_team="Arsenal", away_team="Liverpool", match_date="2026-05-03", competition="Premier League"
 )
-
-AUD_01 = (
-    "AUD-01: without THE_ODDS_API_KEY the default odds adapter replays sample data, "
-    "inventing sportsbook-attributed lines. Fix belongs to services/catalog (other branch)."
-)
-
 
 class _StaticLineupLLM:
     """Stands in for the search-grounded LLM behind the soccer lineup provider."""
@@ -164,7 +157,6 @@ def test_audit_input_provenance_without_evidence_is_not_labelled_official():
     assert provenance["player"]["source"] != "official"
 
 
-@pytest.mark.xfail(strict=False, reason=AUD_01)
 def test_audit_mlb_default_odds_adapter_invents_no_line_for_an_unknown_player(monkeypatch):
     # Arrange
     monkeypatch.delenv("THE_ODDS_API_KEY", raising=False)
@@ -179,7 +171,6 @@ def test_audit_mlb_default_odds_adapter_invents_no_line_for_an_unknown_player(mo
     assert [line for line in result.prop_lines if line.player_name == "Imaginary Player"] == []
 
 
-@pytest.mark.xfail(strict=False, reason=AUD_01)
 def test_audit_mlb_default_odds_adapter_returns_no_lines_from_another_game(monkeypatch):
     # Arrange
     monkeypatch.delenv("THE_ODDS_API_KEY", raising=False)
@@ -193,7 +184,6 @@ def test_audit_mlb_default_odds_adapter_returns_no_lines_from_another_game(monke
     assert result.prop_lines == []
 
 
-@pytest.mark.xfail(strict=False, reason=AUD_01)
 def test_audit_basketball_default_odds_adapter_invents_no_line_for_an_unknown_player(monkeypatch):
     # Arrange
     monkeypatch.delenv("THE_ODDS_API_KEY", raising=False)
@@ -207,10 +197,10 @@ def test_audit_basketball_default_odds_adapter_invents_no_line_for_an_unknown_pl
     assert "Imaginary Guard" not in (lines or {})
 
 
-def test_audit_env_example_documents_the_odds_api_key_and_replay_behaviour():
+def test_audit_env_example_documents_that_sample_odds_are_never_substituted():
     # Act
     env_example = (REPO_ROOT / ".env.example").read_text(encoding="utf-8")
 
     # Assert
     assert "# THE_ODDS_API_KEY=" in env_example
-    assert "not real sportsbook offers" in env_example
+    assert "bundled sample odds are never substituted for real offers" in env_example

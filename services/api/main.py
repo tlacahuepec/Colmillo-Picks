@@ -52,6 +52,7 @@ from services.api.middleware import (  # noqa: E402
     APIKeyAuthMiddleware,
     RequestLoggingMiddleware,
 )
+from services.api.scheduled_kickoff import verified_kickoff_utc  # noqa: E402
 from services.api.sentry import init_sentry_if_configured  # noqa: E402
 from services.catalog.refresh import run_fanatics_refresh, start_fanatics_refresh  # noqa: E402
 from services.catalog.storage import CatalogStore  # noqa: E402
