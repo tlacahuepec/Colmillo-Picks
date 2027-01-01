@@ -1077,9 +1077,15 @@ def _execute_pipeline_job_inner(*, pick_id: str, request_dict: dict[str, Any], b
     latency_ms = max(0, round((time.perf_counter() - started) * 1000))
     if request_dict.get("_sport_module_path") and "scores" in result:
         result["scores"] = _filter_zero_line_scores(result["scores"])
+    sport = str(request_dict.get("sport") or "basketball") if request_dict.get("_sport_module_path") else "soccer"
+    scheduled_kickoff_utc = verified_kickoff_utc(sport=sport, match_inputs=result.get("match_inputs") or {})
+    if scheduled_kickoff_utc is None:
+        emit("grading.kickoff_unverified", sport=sport)
 
     try:
-        db_module.mark_pick_success(pick_id=pick_id, result=result, latency_ms=latency_ms)
+        db_module.mark_pick_success(
+            pick_id=pick_id, result=result, latency_ms=latency_ms, scheduled_kickoff_utc=scheduled_kickoff_utc
+        )
     except Exception as exc:
         _logger = logging.getLogger("colmillo")
         _logger.error("mark_pick_success_failed", extra={"pick_id": pick_id, "error": str(exc)})

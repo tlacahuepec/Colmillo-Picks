@@ -430,8 +430,13 @@ def mark_pick_success(
     pick_id: str,
     result: dict[str, Any],
     latency_ms: int,
+    scheduled_kickoff_utc: datetime | None = None,
 ) -> PickRun | None:
-    """Update a pending row with the rendered pipeline output."""
+    """Update a pending row with the rendered pipeline output.
+
+    ``scheduled_kickoff_utc`` must be a verified start time (see
+    ``services.api.scheduled_kickoff``); the worker grades picks after it.
+    """
     trace = result.get("trace") or {}
     match_inputs = result.get("match_inputs") or {}
     fixture_status = None
@@ -462,6 +467,7 @@ def mark_pick_success(
             _normalize_status_value(trace.get("llm_status")) if isinstance(trace, dict) else None
         )
         row.latency_ms = latency_ms
+        row.scheduled_kickoff_utc = scheduled_kickoff_utc
         row.error_stage = None
         row.error_message = None
         session.add(row)

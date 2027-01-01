@@ -22,6 +22,35 @@ Ground rules for this work:
 
 Baseline before this work: 1849 passed; Ruff and Pyright clean.
 
+## Status
+
+| Finding | State | Commit |
+|---|---|---|
+| AUD-01 invented odds without an API key | Fixed | `14bff08` |
+| AUD-02 MLB statistics never reach scoring | Fixed | `2c9e130` |
+| AUD-03 automatic grading never runs | Reproduced; fix written but blocked, not committed | — |
+| AUD-04 direction- and edge-blind scoring | Reproduced; needs a product decision | — |
+
+P1 provenance and validation findings (AUD-06 to AUD-08) were not started.
+
+### Read first: uncommitted files in this worktree
+
+The permission policy declined some edits partway through AUD-03 and AUD-04,
+then also declined undoing them. These files are uncommitted and none of them
+is part of a commit:
+
+| File | State | What to do |
+|---|---|---|
+| `services/api/main.py` | Stray 7-line hunk in `_execute_pipeline_job_inner` that calls `verified_kickoff_utc` without importing it. Every successful job fails with `NameError` (31 tests fail). | Either add `from services.api.scheduled_kickoff import verified_kickoff_utc` beside the other `services.api` imports to finish AUD-03, or discard it with `git restore services/api/main.py`. |
+| `services/api/db.py` | `mark_pick_success` gained an optional `scheduled_kickoff_utc` argument that it stores. | Keep it to finish AUD-03; otherwise `git restore services/api/db.py`. |
+| `services/api/scheduled_kickoff.py` | New AUD-03 helper (verified start times). Unused by committed code. | Keep it to finish AUD-03. |
+| `tests/api/test_verified_kickoff_grading.py` | AUD-03 tests. 17 helper tests pass; the 3 job-to-worker tests fail with the `NameError` above. | Keep it to finish AUD-03. |
+| `tests/test_mlb_nba_recommendation_gate.py` | RED tests for the declined AUD-04 gate; imports the never-created `recommendation_gate`, so pytest stops at collection. | Delete it unless the product decision adopts that gate. |
+| `scripts/benchmark_catalog_reads.py` | Earlier backend work, untouched. | Owner's call. |
+
+With the import added, the working tree is the complete AUD-03 fix described
+below. It has not passed the full suite in that state.
+
 ## AUD-01 — No invented odds when the API key is missing
 
 Reproduced: without `THE_ODDS_API_KEY`, `TheOddsApiAdapter.fetch` replayed the
