@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from html.parser import HTMLParser
@@ -208,24 +209,35 @@ class FanaticsMarketsCollector:
     """Fetch and normalize public, structured data embedded in the home page."""
 
     def __init__(self, *, client: httpx.Client | None = None, url: str = FANATICS_MARKETS_URL) -> None:
-        self._client = client or httpx.Client(timeout=15, follow_redirects=True)
+        self._client = client
         self._url = url
 
-    def collect(self, *, run_date: str) -> FanaticsCollectionResult:
+    def _fetch_page(self) -> str:
+        """Stop consuming the response at the byte budget and close only owned clients."""
+        client_context = (nullcontext(self._client) if self._client is not None
+                          else httpx.Client(timeout=15, follow_redirects=True))
         try:
-            response = self._client.get(self._url, headers={"User-Agent": "Colmillo-Picks catalog refresher/1.0"})
+            with client_context as client, client.stream(
+                "GET", self._url, headers={"User-Agent": "Colmillo-Picks catalog refresher/1.0"},
+            ) as response:
+                if response.status_code in {401, 403, 429}:
+                    raise FanaticsMarketsError(f"Fanatics Markets rejected collection ({response.status_code}).")
+                if response.status_code >= 400:
+                    raise FanaticsMarketsError(f"Fanatics Markets returned HTTP {response.status_code}.")
+                content = bytearray()
+                for chunk in response.iter_bytes():
+                    if len(content) + len(chunk) > _MAX_RESPONSE_BYTES:
+                        raise FanaticsMarketsError("Fanatics Markets response exceeded the collection limit.")
+                    content.extend(chunk)
+                return content.decode(response.encoding or "utf-8", errors="replace")
         except httpx.HTTPError as exc:
             raise FanaticsMarketsError("Fanatics Markets was unavailable.") from exc
-        if response.status_code in {401, 403, 429}:
-            raise FanaticsMarketsError(f"Fanatics Markets rejected collection ({response.status_code}).")
-        if response.status_code >= 400:
-            raise FanaticsMarketsError(f"Fanatics Markets returned HTTP {response.status_code}.")
-        if len(response.content) > _MAX_RESPONSE_BYTES:
-            raise FanaticsMarketsError("Fanatics Markets response exceeded the collection limit.")
 
+    def collect(self, *, run_date: str) -> FanaticsCollectionResult:
+        page = self._fetch_page()
         observed_at = _now_utc()
         parser = _ScriptExtractor()
-        parser.feed(response.text)
+        parser.feed(page)
         payloads: list[Any] = []
         for attrs, script in parser.scripts:
             if attrs.get("type") not in {"application/json", "application/ld+json"}:

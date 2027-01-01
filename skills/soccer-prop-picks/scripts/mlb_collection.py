@@ -5,6 +5,7 @@ from __future__ import annotations
 from diagnostics_support import error_info, stage
 
 import logging
+import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
 
@@ -20,6 +21,7 @@ from baseball_domain import (
     MLBProbablePitcher,
     MLBWeather,
 )
+from mlb_player_stats import STAT_GROUP_BY_ROLE, rate_stats_from_player_stats
 from mlb_provider_ports import (
     BallparkPort,
     BallparkResult,
@@ -28,6 +30,7 @@ from mlb_provider_ports import (
     MLBLineupsPort,
     MLBLineupsResult,
     MLBPlayerStatsPort,
+    MLBPlayerStatsResult,
     MLBPropLinesPort,
     MLBPropLinesResult,
     MLBProviderMeta,
@@ -94,6 +97,12 @@ class MLBCollectionService:
         away_pitcher = _build_probable_pitcher(pitcher_result, "away")
         home_order = _build_batting_order(lineup_result, "home")
         away_order = _build_batting_order(lineup_result, "away")
+        stats_status = self._attach_rate_stats(
+            pitchers=[home_pitcher, away_pitcher],
+            orders=[home_order, away_order],
+            game=game,
+            season=season,
+        )
         home_bullpen = _build_bullpen_state(bullpen_home, game.home_team)
         away_bullpen = _build_bullpen_state(bullpen_away, game.away_team)
         weather_model = _build_weather(weather_result)
@@ -118,7 +127,12 @@ class MLBCollectionService:
         )
 
         provider_status = self._aggregate_status(
-            pitcher_result, lineup_result, weather_result, bullpen_home, prop_lines_result
+            pitcher_result,
+            lineup_result,
+            weather_result,
+            bullpen_home,
+            prop_lines_result,
+            stats_status=stats_status,
         )
 
         ctx = MLBGameContext(
@@ -230,6 +244,70 @@ class MLBCollectionService:
             )
             return None
 
+    def _attach_rate_stats(
+        self,
+        *,
+        pitchers: list[MLBProbablePitcher | None],
+        orders: list[MLBBattingOrder | None],
+        game: MLBGame,
+        season: int | None,
+    ) -> str:
+        """Attach StatsAPI per-game rates to each probable pitcher and lineup slot.
+
+        A record is used only when its person ID and name match the slot. The first
+        provider failure stops further requests, so an outage costs one timeout
+        rather than one per player. Returns the stats provider status.
+        """
+        game_date = game.game_time_utc[:10] if game.game_time_utc else ""
+        stats_season = season if season is not None else _season_of(game_date)
+        targets: list[tuple[str, int, MLBProbablePitcher | MLBBattingOrderSlot]] = [
+            ("pitcher", pitcher.player_id, pitcher)
+            for pitcher in pitchers
+            if pitcher is not None and pitcher.player_id is not None
+        ] + [
+            ("batter", slot.player_id, slot)
+            for order in orders
+            if order is not None
+            for slot in order.slots
+            if slot.player_id is not None
+        ]
+        records: dict[tuple[int, str], MLBPlayerStatsResult | None] = {}
+        provider_down = False
+        attached = 0
+        with stage("mlb_player_stats"):
+            for role, player_id, target in targets:
+                key = (player_id, STAT_GROUP_BY_ROLE[role])
+                if key not in records:
+                    records[key] = None if provider_down else self._safe_call_player_stats(player_id, stats_season, key[1])
+                    provider_down = provider_down or _provider_down(records[key])
+                record = records[key]
+                if record is None or not record.meta.available:
+                    continue
+                if not _describes_player(record, player_id=player_id, player_name=target.player_name):
+                    logger.warning("mlb_player_stats_identity_mismatch", extra={"game_pk": game.event_id, "player_id": player_id})
+                    continue
+                target.rate_stats = rate_stats_from_player_stats(record, role=role, before_date=game_date)
+                attached += bool(target.rate_stats)
+        status = "ok" if targets and attached == len(targets) else ("partial" if attached else "unavailable")
+        logger.info(
+            "mlb_player_stats_collected",
+            extra={"game_pk": game.event_id, "players": len(targets), "with_stats": attached, "stats_status": status},
+        )
+        return status
+
+    def _safe_call_player_stats(self, player_id: int, season: int | None, group: str) -> MLBPlayerStatsResult | None:
+        try:
+            result = self._player_stats.get_player_stats(player_id=player_id, season=season, group=group)
+        except Exception as exc:
+            logger.warning("mlb_player_stats_call_failed", extra={"player_id": player_id, **error_info(exc)})
+            return None
+        if not result.meta.available:
+            logger.warning(
+                "mlb_player_stats_unavailable",
+                extra={"player_id": player_id, "provider_status": result.meta.provider_status, "error_message": result.meta.error_message},
+            )
+        return result
+
     def _aggregate_status(
         self,
         pitcher_result: ProbablePitcherResult | None,
@@ -237,9 +315,11 @@ class MLBCollectionService:
         weather_result: MLBWeatherResult | None,
         bullpen_result: BullpenResult | None,
         prop_lines_result: MLBPropLinesResult | None = None,
+        *,
+        stats_status: str,
     ) -> BaseballProviderStatus:
         return BaseballProviderStatus(
-            stats="ok",
+            stats=stats_status,
             lineup=_meta_to_status(lineup_result.meta if lineup_result else None, self._config.freshness_threshold_minutes),
             weather=_meta_to_status(weather_result.meta if weather_result else None, self._config.freshness_threshold_minutes),
             bullpen=_meta_to_status(bullpen_result.meta if bullpen_result else None, self._config.freshness_threshold_minutes),
@@ -249,6 +329,24 @@ class MLBCollectionService:
                 else "ok"
             ),
         )
+
+
+def _provider_down(record: MLBPlayerStatsResult | None) -> bool:
+    return record is None or record.meta.error_message == "request_failed"
+
+
+def _describes_player(record: MLBPlayerStatsResult, *, player_id: int, player_name: str) -> bool:
+    return record.player_id == player_id and _name_key(record.player_name or "") == _name_key(player_name)
+
+
+def _name_key(name: str) -> str:
+    # Ignore accents, case and punctuation: "José Ramírez" matches "Jose Ramirez".
+    return "".join(ch for ch in unicodedata.normalize("NFKD", name) if ch.isalnum()).casefold()
+
+
+def _season_of(game_date: str) -> int | None:
+    year = game_date[:4]
+    return int(year) if len(year) == 4 and year.isdigit() else None
 
 
 def _meta_to_status(meta: MLBProviderMeta | None, threshold_minutes: int) -> str:

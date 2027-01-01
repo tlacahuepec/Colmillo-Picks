@@ -165,10 +165,12 @@ All config is via environment variables. Copy `.env.example` to `.env` and fill 
 | `GEMINI_API_KEY` | **Yes** | — | Gemini LLM (fixture lookup, enrichment, grounding) |
 | `COLMILLO_API_KEY` | For services | — | API authentication (`X-API-Key` header) |
 | `COLMILLO_DB_PATH` | For services | `./colmillo.db` | SQLite database path |
+| `COLMILLO_CATALOG_DB` | No | `data/catalog.db` under the repository root | Catalog used by both HTTP and slate reads; `COLMILLO_CATALOG_DB_PATH` is a fallback when unset. |
 | `COLMILLO_API_URL` | For UI | `http://localhost:8000` | Where UI sends requests |
 | `COLMILLO_UI_ORIGIN` | For API | `http://localhost:8501` | CORS allowlist |
 | `OPENAI_API_KEY` | No | — | Alternative LLM provider |
 | `XAI_API_KEY` | No | — | Grok/xAI LLM provider |
+| `THE_ODDS_API_KEY` | For MLB and NBA prop lines | — | The Odds API key. Without it, MLB and basketball prop lines are unavailable and those runs fail with a missing-prop-lines error; sample odds are never substituted |
 | `COLMILLO_RATE_LIMIT_PER_HOUR` | No | `30` | Per-key request quota |
 
 See `.env.example` for the full list.
@@ -234,18 +236,30 @@ excluded, including when legacy debug flags are set. See the
 
 ## API surface
 
-All routes except `/healthz` require `X-API-Key`. `POST /picks` is async (returns 202, poll for completion).
+Business endpoints require `X-API-Key`; `/admin` routes also require
+`X-Admin-API-Key`. Health, version and API documentation are public.
+`POST /picks` is async (returns 202, poll for completion).
 
 | Method | Path | Purpose |
 |--------|------|---------|
 | GET | `/healthz` | Health check + configured providers |
+| POST | `/matches/discover` | Discover matches; a reusable result is scoped to the date, sports, limit, effective timezones, provider and model. |
+| DELETE | `/matches/discover/cache` | Invalidate that same discovery request using its JSON body; validation is the same as for discovery. |
 | POST | `/picks` | Enqueue a pick run (returns `202 {id, status}`) |
 | GET | `/picks` | Paginated history |
 | GET | `/picks/{id}` | Full payload + report |
 | GET | `/picks/{id}/status` | Lightweight polling |
 | POST | `/picks/{id}/outcomes` | Record outcomes (win/loss/push/void) |
+| GET | `/catalog/events` | Enabled events ordered by start time, then event ID. Supports `sport`, inclusive `start_from`, exclusive `start_to`, `limit` (1–1000, default 100) and `offset`. |
+| GET | `/catalog/settings` | Sport visibility and retained event counts |
+| PUT | `/catalog/settings/{sport}` | Set visibility with `{"enabled": true}` or `{"enabled": false}` without deleting retained events |
 | GET | `/stats/hit-rate` | Aggregate hit rate |
 | GET | `/admin/stats` | Operational stats (requires `X-Admin-API-Key`) |
+
+Catalog event pages apply visibility before pagination. The `catalog` counts in
+the response describe all stored records, not just the visible page. Each new
+snapshot, its event and its source observations commit together; retrying an
+already stored snapshot ID leaves the current event and observations unchanged.
 
 ## Running tests
 

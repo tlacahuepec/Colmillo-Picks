@@ -95,13 +95,24 @@ def resources_to_refresh(snapshot: CatalogSnapshot, *, now: datetime,
                          if decision.should_refresh}))
 
 
+def _resource_paths(names: Iterable[str]) -> set[str]:
+    """Include each dotted name and the groups it contributes to."""
+    paths: set[str] = set()
+    for name in names:
+        while name:
+            paths.add(name)
+            name = name.rpartition(".")[0]
+    return paths
+
+
 def missing_resources(snapshot: CatalogSnapshot, requested: Iterable[str]) -> tuple[str, ...]:
-    """Return requested resources absent from the snapshot's explicit facts."""
-    present = {field.name.split(".", 1)[0] for field in snapshot.fields}
+    """Return requested resources that are absent or explicitly incomplete."""
+    present = _resource_paths(field.name for field in snapshot.fields)
     if snapshot.lineups:
         present.add("lineups")
     if snapshot.injuries:
         present.add("injuries")
+    present.difference_update(_resource_paths(snapshot.missing_fields))
     return tuple(sorted(set(requested) - present))
 
 

@@ -37,6 +37,22 @@ def test_expired_lease_can_be_reclaimed_and_attempt_increments(tmp_path):
     assert store.get_job(second)["attempt"] == 2
 
 
+def test_takeover_preserves_attempt_history_and_fences_previous_worker(tmp_path):
+    store = CatalogStore(tmp_path / "catalog.db")
+    scheduler = CatalogScheduler(store, lease_minutes=1)
+    first = scheduler.claim(now=AFTER)
+    assert first and scheduler.checkpoint(first, "discover", now=AFTER)
+    takeover = datetime(2026, 9, 11, 6, 2, tzinfo=timezone.utc)
+    second = scheduler.claim(now=takeover)
+    assert second and second != first
+
+    assert not scheduler.finish(first, "success", now=takeover)
+    assert store.get_job(first)["state"] == "interrupted"
+    assert store.get_job(first)["checkpoint"] == "discover"
+    assert store.get_job(second)["started_at"] == takeover.isoformat()
+    assert scheduler.claim(now=takeover) is None
+
+
 def test_successful_date_cannot_be_reclaimed(tmp_path):
     scheduler = CatalogScheduler(CatalogStore(tmp_path / "catalog.db"))
     job = scheduler.claim(now=AFTER)

@@ -41,6 +41,7 @@ class MLBLineupsResult:
 class MLBPlayerStatsResult:
     meta: MLBProviderMeta = field(default_factory=MLBProviderMeta)
     player_id: int | None = None
+    player_name: str | None = None
     season_stats: dict[str, Any] = field(default_factory=dict)
     game_log: list[dict[str, Any]] = field(default_factory=list)
 
@@ -91,7 +92,9 @@ class MLBLineupsPort(Protocol):
 
 @runtime_checkable
 class MLBPlayerStatsPort(Protocol):
-    def get_player_stats(self, *, player_id: int, season: int | None = None) -> MLBPlayerStatsResult: ...
+    def get_player_stats(
+        self, *, player_id: int, season: int | None = None, group: str | None = None
+    ) -> MLBPlayerStatsResult: ...
 
 
 @runtime_checkable

@@ -30,6 +30,24 @@ class MatchDiscoveryValidationError(MatchDiscoveryError):
         super().__init__("; ".join(errors))
 
 
+def resolve_discovery_target(
+    provider: str | None, model: str | None, getenv: Callable[[str], str | None] = os.getenv,
+) -> tuple[str, str]:
+    """Resolve the provider and case-sensitive model without creating a client."""
+    name = (provider or getenv("COLMILLO_LLM_PROVIDER") or "gemini").lower().strip()
+    defaults = {"gemini": ("GEMINI_MODEL", "gemini-2.5-flash"),
+                "grok": ("XAI_MODEL", "grok-3"), "openai": ("OPENAI_MODEL", "gpt-4.1-mini")}
+    if name not in defaults:
+        raise MatchDiscoveryError(f"Unsupported LLM provider '{name}'. Supported: gemini, grok, openai.")
+    variable, fallback = defaults[name]
+    return name, model or getenv(variable) or fallback
+
+
+def nfl_discovery_timezone(requested: str | None) -> str:
+    """Return the NFL schedule timezone used for discovery and date filtering."""
+    return requested or os.getenv("COLMILLO_TIMEZONE") or "America/Chicago"
+
+
 def validate_match_discovery_inputs(
     *,
     date_utc: str,
@@ -88,11 +106,7 @@ class MatchDiscoveryClient:
         model: str | None = None,
         max_output_tokens: int = 8192,
     ) -> "MatchDiscoveryClient":
-        resolved_provider = (
-            provider
-            or getenv("COLMILLO_LLM_PROVIDER")
-            or "gemini"
-        ).lower().strip()
+        resolved_provider, resolved_model = resolve_discovery_target(provider, model, getenv)
 
         if resolved_provider == "gemini":
             api_key = getenv("GEMINI_API_KEY")
@@ -105,7 +119,7 @@ class MatchDiscoveryClient:
             discovery_timeout = float(getenv("COLMILLO_DISCOVERY_TIMEOUT") or 90.0)
             client = GeminiLLMClient(
                 api_key=api_key,
-                model=model or getenv("GEMINI_MODEL") or "gemini-2.5-flash",
+                model=resolved_model,
                 search_grounding=True,
                 max_output_tokens=max(8192, max_output_tokens),
                 timeout_seconds=discovery_timeout,
@@ -122,7 +136,7 @@ class MatchDiscoveryClient:
             client = GrokLLMClient(
                 api_key=api_key,
                 base_url=getenv("XAI_BASE_URL") or "https://api.x.ai/v1",
-                model=model or getenv("XAI_MODEL") or "grok-3",
+                model=resolved_model,
             )
         elif resolved_provider == "openai":
             api_key = getenv("OPENAI_API_KEY")
@@ -137,7 +151,7 @@ class MatchDiscoveryClient:
             sdk_client = OpenAI(api_key=api_key)
             client = OpenAILLMClient(
                 sdk_client=sdk_client,
-                model=model or getenv("OPENAI_MODEL") or "gpt-4.1-mini",
+                model=resolved_model,
             )
         else:
             raise MatchDiscoveryError(
@@ -169,7 +183,7 @@ class MatchDiscoveryClient:
                     date_utc=date_utc,
                     sport=sport,
                     limit_per_sport=limit_per_sport,
-                    **({"timezone_name": timezone or os.getenv("COLMILLO_TIMEZONE") or "America/Chicago"} if sport == "nfl" else {}),
+                    **({"timezone_name": nfl_discovery_timezone(timezone)} if sport == "nfl" else {}),
                 )
                 generated_at_utc = generated_at_utc or _string_or_none(
                     raw.get("generated_at_utc")
@@ -275,7 +289,7 @@ def _normalize_sport_result(
 
         reference = datetime.now(utc_timezone.utc)
         try:
-            zone = ZoneInfo(timezone or os.getenv("COLMILLO_TIMEZONE") or "America/Chicago")
+            zone = ZoneInfo(nfl_discovery_timezone(timezone))
         except (ZoneInfoNotFoundError, ValueError) as exc:
             raise MatchDiscoveryError("Invalid NFL date timezone.") from exc
         eligible_matches: list[dict[str, Any]] = []
