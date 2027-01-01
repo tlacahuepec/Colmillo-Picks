@@ -124,6 +124,13 @@ class CatalogStore:
                     discovered_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS catalog_league_priorities (
+                    sport TEXT NOT NULL,
+                    league TEXT NOT NULL,
+                    priority INTEGER NOT NULL CHECK(priority >= 0 AND priority <= 100),
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (sport, league)
+                );
                 """
             )
             existing = {row[1] for row in connection.execute("PRAGMA table_info(catalog_job_runs)")}
@@ -131,6 +138,7 @@ class CatalogStore:
                 if name not in existing:
                     connection.execute(f"ALTER TABLE catalog_job_runs ADD COLUMN {name} {definition}")
             self._bootstrap_sport_settings(connection)
+            self._bootstrap_league_priorities(connection)
 
     @staticmethod
     def normalize_sport(value: str) -> str:
@@ -156,6 +164,34 @@ class CatalogStore:
                 "INSERT INTO catalog_sport_settings(sport,enabled,discovered_at,updated_at) VALUES (?,?,?,?)",
                 (sport, int(sport in enabled_defaults), now, now),
             )
+
+    def _bootstrap_league_priorities(self, connection: sqlite3.Connection) -> None:
+        """Seed transparent defaults without overwriting a user's choices."""
+        defaults = {
+            "soccer": {
+                "world_cup": 100, "champions_league": 99, "europa_league": 97,
+                "copa_america": 96, "euro": 96, "nations_league": 94,
+                "world_cup_qualifying": 93, "concaaf_gold_cup": 92, "afcon": 92,
+                "conference_league": 90, "premier_league": 89, "la_liga": 88,
+                "bundesliga": 88, "serie_a": 87, "ligue_1": 86, "brasileirao": 84,
+                "liga_mx": 83, "mls": 82, "primeira_liga": 80, "eredivisie": 79,
+                "argentina_primera": 78, "championship": 76, "scottish_premiership": 74,
+                "belgian_pro_league": 72, "turkish_super_lig": 72,
+            },
+            "nfl": {"nfl": 100},
+            "basketball": {"nba": 100, "olympics": 98, "fiba_world_cup": 97,
+                           "fiba_americup": 90, "eurobasket": 90, "fiba_asia_cup": 88,
+                           "afrobasket": 88, "wnba": 82},
+            "baseball": {"mlb": 100, "world_baseball_classic": 98, "premier12": 95,
+                         "olympics": 94, "caribbean_series": 86},
+        }
+        now = utc_now()
+        for sport, leagues in defaults.items():
+            for league, priority in leagues.items():
+                connection.execute(
+                    "INSERT OR IGNORE INTO catalog_league_priorities(sport,league,priority,updated_at) VALUES (?,?,?,?)",
+                    (sport, league, priority, now),
+                )
 
     def register_discovered_sport(self, sport: str) -> str:
         key = self.normalize_sport(sport)
@@ -198,6 +234,37 @@ class CatalogStore:
             {**dict(row), "enabled": bool(row["enabled"]), "retained_events": counts.get(row["sport"], 0)}
             for row in rows
         ]
+
+    def list_league_priorities(self) -> list[dict]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT sport,league,priority,updated_at FROM catalog_league_priorities "
+                "ORDER BY sport, priority DESC, league"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def set_league_priority(self, sport: str, league: str, *, priority: int) -> dict:
+        sport_key = self.normalize_sport(sport)
+        league_key = self.normalize_sport(league)
+        if not 0 <= priority <= 100:
+            raise ValueError("priority must be between 0 and 100")
+        now = utc_now()
+        with self._connect() as connection:
+            connection.execute(
+                """INSERT INTO catalog_league_priorities(sport,league,priority,updated_at)
+                   VALUES (?,?,?,?)
+                   ON CONFLICT(sport,league) DO UPDATE SET priority=excluded.priority,updated_at=excluded.updated_at""",
+                (sport_key, league_key, priority, now),
+            )
+        return {"sport": sport_key, "league": league_key, "priority": priority, "updated_at": now}
+
+    def delete_league_priority(self, sport: str, league: str) -> bool:
+        with self._connect() as connection:
+            result = connection.execute(
+                "DELETE FROM catalog_league_priorities WHERE sport=? AND league=?",
+                (self.normalize_sport(sport), self.normalize_sport(league)),
+            )
+        return result.rowcount > 0
 
     def upsert_event(self, event: CatalogEvent) -> None:
         self.register_discovered_sport(event.sport)

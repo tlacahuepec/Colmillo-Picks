@@ -367,6 +367,13 @@ export interface CatalogSportSetting {
   retained_events: number;
 }
 
+export interface CatalogLeaguePriority {
+  sport: string;
+  league: string;
+  priority: number;
+  updated_at: string;
+}
+
 export interface CatalogSnapshotItem {
   snapshot_id: string;
   event_id: string;

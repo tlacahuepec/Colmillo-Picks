@@ -117,6 +117,22 @@ def test_post_matches_discover_returns_grouped_sport_matches(
     }]
 
 
+def test_catalog_league_priority_can_be_saved_and_listed(client: TestClient) -> None:
+    initial = client.get("/catalog/league-priorities")
+    assert initial.status_code == 200
+    assert any(item["league"] == "europa_league" for item in initial.json()["items"])
+
+    updated = client.put(
+        "/catalog/league-priorities",
+        json={"sport": "soccer", "league": "Liga MX", "priority": 93},
+    )
+    assert updated.status_code == 200
+    assert updated.json()["league"] == "liga_mx"
+    assert updated.json()["priority"] == 93
+
+    assert client.delete("/catalog/league-priorities/soccer/liga_mx").json() == {"deleted": True}
+
+
 def test_post_matches_discover_returns_400_for_unsupported_sport(client: TestClient) -> None:
     response = client.post(
         "/matches/discover",

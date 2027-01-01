@@ -57,6 +57,21 @@ def test_sport_policy_hides_retained_disabled_events_and_can_restore_them(tmp_pa
     assert store.list_events() == []
 
 
+def test_league_priorities_are_seeded_and_can_be_changed(tmp_path):
+    store = CatalogStore(tmp_path / "catalog.db")
+    defaults = {(item["sport"], item["league"]): item["priority"] for item in store.list_league_priorities()}
+    assert defaults[("soccer", "europa_league")] > defaults[("soccer", "mls")]
+    assert len([key for key in defaults if key[0] == "soccer"]) >= 20
+    assert {"olympics", "fiba_world_cup"}.issubset({key[1] for key in defaults if key[0] == "basketball"})
+    assert {"world_baseball_classic", "premier12"}.issubset({key[1] for key in defaults if key[0] == "baseball"})
+
+    saved = store.set_league_priority("soccer", "Liga MX", priority=92)
+    assert saved["league"] == "liga_mx"
+    priorities = {(item["sport"], item["league"]): item["priority"] for item in store.list_league_priorities()}
+    assert priorities[("soccer", "liga_mx")] == 92
+    assert store.delete_league_priority("soccer", "liga_mx") is True
+
+
 def test_prediction_market_observations_are_persisted_separately_from_fields(tmp_path):
     store = CatalogStore(tmp_path / "catalog.db")
     snapshot = make_snapshot()

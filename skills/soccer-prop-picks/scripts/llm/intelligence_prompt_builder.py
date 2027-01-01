@@ -107,6 +107,7 @@ def build_match_discovery_user_prompt(
     date_utc: str,
     sports: list[str],
     limit_per_sport: int,
+    league_priorities: dict[str, dict[str, int]] | None = None,
 ) -> str:
     primary_sport = sports[0] if sports else "soccer"
     payload = {
@@ -122,21 +123,22 @@ def build_match_discovery_user_prompt(
                 "Only upcoming games with verified kickoff, team names and league=nfl",
             ],
             "soccer": [
-                "Major competitions (Premier League, La Liga, Serie A, Bundesliga, Ligue 1, UEFA Champions League, MLS), derbies, title races, relegation battles, knockout matches, and top-four races",
+                "Major competitions (UEFA Champions League, UEFA Europa League, Premier League, La Liga, Serie A, Bundesliga, Ligue 1, MLS), derbies, title races, relegation battles, knockout matches, and top-four races",
                 "Prefer matches with clear kickoff time and competition context",
                 "Do NOT include FIFA U-20 Women's World Cup matches; this competition is not required",
             ],
             "basketball": [
-                "ONLY NBA, WNBA, or FIBA/Olympic international cup games",
-                "Do NOT include EuroLeague, NCAAB, or any domestic league outside the US (no Greek League, Israeli League, Turkish League, etc.)",
+                "Prioritize NBA, then the Olympic tournament and major senior national-team competitions: FIBA World Cup, FIBA AmeriCup, EuroBasket, FIBA Asia Cup, AfroBasket, and WNBA",
+                "Do NOT include youth, 3x3, club friendlies, or minor domestic leagues",
                 "Do NOT include FIBA 3x3 U23 Men's World Cup matches; this competition is not required",
                 "Prefer games with playoff, rivalry, or standings significance and a clear scheduled tip time",
             ],
             "baseball": [
-                "MLB games with notable pitchers, rivalry context, playoff relevance, or strong market interest",
+                "Prioritize MLB, then major baseball national-team competitions: World Baseball Classic, WBSC Premier12, Olympics, and Caribbean Series; NPB and KBO are secondary major leagues",
                 "Prefer games with clear probable teams and scheduled first pitch",
             ],
         },
+        "user_league_priorities": league_priorities or {},
         "required_json_shape": {
             "schema_version": "v1.0.0",
             "date_utc": "YYYY-MM-DD",
@@ -171,6 +173,7 @@ def build_match_discovery_user_prompt(
         "rules": [
             "Return only JSON, with no markdown fences or prose outside the JSON",
             "Only include sports requested in the sports array",
+            "When user_league_priorities is supplied, rank higher numeric priority first within that sport. A league not listed has priority 0; do not substitute a friendly for a listed higher-priority competition.",
             f"Include at most {limit_per_sport} matches for each requested sport",
             "Group every result under grouped_by_sport using the sport key",
             "If no matches are scheduled for a sport on this date, return an empty matches list with error null and data_quality ok",
@@ -179,7 +182,7 @@ def build_match_discovery_user_prompt(
             "Keep match notes concise (1 sentence maximum) or null",
             "Use null for unknown kickoff, league, competition, notes, or source URLs",
             "Do not fabricate fixtures, kickoff times, leagues, or sources",
-            "Use standard canonical league keys when available (e.g. premier_league, la_liga, bundesliga, serie_a, ligue_1, mls, champions_league for soccer; nba, euroleague, ncaab for basketball; mlb for baseball; nfl for nfl)",
+            "Use standard canonical league keys when available (e.g. champions_league, europa_league, premier_league, la_liga, liga_mx, copa_america, world_cup for soccer; nba, olympics, fiba_world_cup, eurobasket for basketball; mlb, world_baseball_classic, premier12 for baseball; nfl for NFL)",
         ],
     }
     return json.dumps(payload, sort_keys=True)

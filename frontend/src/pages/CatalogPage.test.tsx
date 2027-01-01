@@ -137,7 +137,7 @@ describe("CatalogPage Component (ISSUE-14)", () => {
     fireEvent.click(screen.getByRole("button", { name: /Refresh Today's Intelligence/i }));
 
     await waitFor(() => {
-      expect(api.refreshCatalog).toHaveBeenCalled();
+      expect(api.refreshCatalog).toHaveBeenCalledWith(expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/));
       expect(api.getCatalogJob).toHaveBeenCalledWith("job-1");
       expect(screen.getByText(/Refresh success.*Saved 1 snapshots/i)).toBeInTheDocument();
     });

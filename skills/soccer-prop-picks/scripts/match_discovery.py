@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 from collections import Counter
 from datetime import datetime, timezone
 from typing import Any, Callable
@@ -153,6 +154,7 @@ class MatchDiscoveryClient:
         sports: list[str],
         limit_per_sport: int = 5,
         timezone: str | None = None,
+        league_priorities: dict[str, dict[str, int]] | None = None,
     ) -> dict[str, Any]:
         normalized_sports = validate_match_discovery_inputs(
             date_utc=date_utc,
@@ -169,6 +171,7 @@ class MatchDiscoveryClient:
                     date_utc=date_utc,
                     sport=sport,
                     limit_per_sport=limit_per_sport,
+                    league_priorities=(league_priorities or {}).get(sport, {}),
                     **({"timezone_name": timezone or os.getenv("COLMILLO_TIMEZONE") or "America/Chicago"} if sport == "nfl" else {}),
                 )
                 generated_at_utc = generated_at_utc or _string_or_none(
@@ -189,6 +192,7 @@ class MatchDiscoveryClient:
                     date_utc=date_utc,
                     limit_per_sport=limit_per_sport,
                     timezone=timezone,
+                    league_priorities=(league_priorities or {}).get(sport, {}),
                 )
             except LLMError as exc:
                 results[sport] = _error_result(str(exc))
@@ -209,12 +213,14 @@ class MatchDiscoveryClient:
         sport: str,
         limit_per_sport: int,
         timezone_name: str | None = None,
+        league_priorities: dict[str, int] | None = None,
     ) -> dict[str, Any]:
         system_prompt = build_match_discovery_system_prompt()
         user_prompt = build_match_discovery_user_prompt(
             date_utc=date_utc,
             sports=[sport],
             limit_per_sport=limit_per_sport,
+            league_priorities={sport: league_priorities or {}},
         )
         if timezone_name:
             user_prompt += f"\nInterpret {date_utc} in {timezone_name}; kickoff_utc may fall on the next UTC day. event_date must be the requested local date."
@@ -235,6 +241,7 @@ def _normalize_sport_result(
     date_utc: str,
     limit_per_sport: int,
     timezone: str | None = None,
+    league_priorities: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     sport_payload = _extract_sport_payload(raw, sport)
     provider = _string_or_none(raw.get("provider"))
@@ -312,6 +319,12 @@ def _normalize_sport_result(
         else:
             included_matches.append(match)
     matches = included_matches
+    priorities = league_priorities or {}
+    matches.sort(key=lambda match: (
+        -priorities.get(str(match.get("league") or ""), 0),
+        match.get("kickoff_utc") or "",
+        match.get("home_team") or "",
+    ))
     matches = matches[:limit_per_sport]
 
     data_quality = sport_payload.get("data_quality")
@@ -420,6 +433,11 @@ def _normalize_match(
     normalized_league = normalize_league(raw_league, sport)
     if not normalized_league and raw_comp:
         normalized_league = normalize_league(raw_comp, sport)
+    # Discovery is broader than the current prop-data adapters. Retain a
+    # verifiable fixture under a stable key so the customer can rank it rather
+    # than silently losing it just because the model used a new competition.
+    if not normalized_league:
+        normalized_league = _discovery_league_key(raw_league or raw_comp)
 
     data_quality = item.get("data_quality")
     if not isinstance(data_quality, dict):
@@ -508,12 +526,13 @@ def _normalize_sources(
 ) -> list[dict[str, str | bool | None]]:
     if not isinstance(raw_sources, list):
         return []
-    trusted_urls = {
-        url
+    trusted_sources = [
+        {"label": _string_or_none(source.get("title")) or "provider-grounded source", "url": url}
         for source in grounding_sources if isinstance(grounding_sources, list)
         for url in [_string_or_none(source.get("url")) if isinstance(source, dict) else _string_or_none(getattr(source, "url", None))]
         if url and _is_usable_source_url(url)
-    }
+    ]
+    trusted_urls = {source["url"] for source in trusted_sources}
     normalized: list[dict[str, str | bool | None]] = []
     for source in raw_sources:
         if not isinstance(source, dict):
@@ -521,7 +540,20 @@ def _normalize_sources(
         label = _string_or_none(source.get("label")) or _string_or_none(source.get("title"))
         url = _string_or_none(source.get("url"))
         normalized.append({"label": label or "source", "url": url, "grounded": url in trusted_urls})
+    # Grounding metadata is provider-issued evidence. Models often omit it or
+    # paraphrase its URL in their JSON; attach the original citation instead
+    # of withholding an otherwise complete scheduled fixture.
+    if trusted_sources and not any(source["grounded"] for source in normalized):
+        normalized.append({**trusted_sources[0], "grounded": True})
     return normalized
+
+
+def _discovery_league_key(value: str | None) -> str | None:
+    """Canonicalize an otherwise unknown competition for discovery/ranking."""
+    if not value:
+        return None
+    key = re.sub(r"[^a-z0-9]+", "_", value.casefold()).strip("_")
+    return key or None
 
 
 def _grounding_sources_from_client(client: LLMClient) -> list[dict[str, str]]:

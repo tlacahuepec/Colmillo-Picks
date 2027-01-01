@@ -165,7 +165,7 @@ class BaseballModule:
 
     @property
     def supported_leagues(self) -> set[str]:
-        return {"mlb"}
+        return {"mlb", "world_baseball_classic", "premier12", "olympics", "caribbean_series"}
 
     @property
     def supported_markets(self) -> set[str]:

@@ -36,9 +36,9 @@ class TestBaseballModuleProtocol:
 
     def test_supported_leagues(self) -> None:
         module = BaseballModule()
-        assert module.supported_leagues == {"mlb"}
+        assert {"mlb", "world_baseball_classic", "premier12", "olympics"}.issubset(module.supported_leagues)
 
-    def test_npb_kbo_not_in_supported_leagues(self) -> None:
+    def test_npb_and_kbo_remain_excluded_without_a_stats_provider(self) -> None:
         module = BaseballModule()
         assert "npb" not in module.supported_leagues
         assert "kbo" not in module.supported_leagues

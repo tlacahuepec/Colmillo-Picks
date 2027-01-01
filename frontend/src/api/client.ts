@@ -3,6 +3,7 @@ import {
   BatchAvailabilityResponse,
   CatalogEventItem,
   CatalogHealthSummary,
+  CatalogLeaguePriority,
   CatalogRefreshJob,
   CatalogSnapshotItem,
   CatalogSportSetting,
@@ -244,6 +245,20 @@ export const api = {
     request<{ sport: string; enabled: boolean }>(`/catalog/settings/${encodeURIComponent(sport)}`, {
       method: "PUT",
       body: JSON.stringify({ enabled }),
+    }),
+
+  listCatalogLeaguePriorities: () =>
+    request<{ items: CatalogLeaguePriority[] }>("/catalog/league-priorities"),
+
+  updateCatalogLeaguePriority: (sport: string, league: string, priority: number) =>
+    request<CatalogLeaguePriority>("/catalog/league-priorities", {
+      method: "PUT",
+      body: JSON.stringify({ sport, league, priority }),
+    }),
+
+  deleteCatalogLeaguePriority: (sport: string, league: string) =>
+    request<{ deleted: boolean }>(`/catalog/league-priorities/${encodeURIComponent(sport)}/${encodeURIComponent(league)}`, {
+      method: "DELETE",
     }),
 
   refreshCatalog: (date?: string) =>

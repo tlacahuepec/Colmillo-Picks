@@ -36,8 +36,8 @@ import {
   Archive,
 } from "lucide-react";
 import { api } from "../api/client";
-import { CatalogCanonicalRef, CatalogEventItem, CatalogHealthSummary, CatalogSnapshotItem, CatalogSportSetting } from "../api/types";
-import { isRecord, loadPageDraft, savePageDraft } from "../state/pageDrafts";
+import { CatalogCanonicalRef, CatalogEventItem, CatalogHealthSummary, CatalogLeaguePriority, CatalogSnapshotItem, CatalogSportSetting } from "../api/types";
+import { isRecord, loadPageDraft, localDay, savePageDraft } from "../state/pageDrafts";
 
 const teamName = (team?: CatalogCanonicalRef) => team?.display_name || team?.canonical_id || "";
 type CatalogDraft = { sportFilter: string; newSport: string };
@@ -59,6 +59,12 @@ export const CatalogPage: React.FC = () => {
   const [sportSettings, setSportSettings] = useState<CatalogSportSetting[]>([]);
   const [newSport, setNewSport] = useState<string>(initialDraft.newSport);
   const [savingSport, setSavingSport] = useState<string | null>(null);
+  const [leaguePriorities, setLeaguePriorities] = useState<CatalogLeaguePriority[]>([]);
+  const [priorityDrafts, setPriorityDrafts] = useState<Record<string, string>>({});
+  const [newPrioritySport, setNewPrioritySport] = useState("soccer");
+  const [newPriorityLeague, setNewPriorityLeague] = useState("");
+  const [newPriorityValue, setNewPriorityValue] = useState("80");
+  const [savingPriority, setSavingPriority] = useState<string | null>(null);
 
   useEffect(() => {
     savePageDraft("catalog", { sportFilter, newSport });
@@ -72,13 +78,21 @@ export const CatalogPage: React.FC = () => {
     setLoading(true);
     setError(null);
     try {
-      const [data, settings] = await Promise.all([
+      // Keep Catalog usable against an older API during a rolling deploy; the
+      // priority controls simply appear empty until that API is available.
+      const prioritiesRequest = typeof api.listCatalogLeaguePriorities === "function"
+        ? api.listCatalogLeaguePriorities()
+        : Promise.resolve({ items: [] as CatalogLeaguePriority[] });
+      const [data, settings, priorities] = await Promise.all([
         api.listCatalogEvents({ sport: sportFilter !== "all" ? sportFilter : undefined }),
         api.listCatalogSettings(),
+        prioritiesRequest,
       ]);
       setEvents(data.items || []);
       setHealth(data.catalog || null);
       setSportSettings(settings.items || []);
+      setLeaguePriorities(priorities.items || []);
+      setPriorityDrafts(Object.fromEntries((priorities.items || []).map((item) => [`${item.sport}/${item.league}`, String(item.priority)])));
     } catch (err: any) {
       setError(err.message || "Failed to load catalog events");
       setEvents([]);
@@ -86,6 +100,45 @@ export const CatalogPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleSaveLeaguePriority = async (sport: string, league: string, rawPriority: string) => {
+    const priority = Number(rawPriority);
+    if (!Number.isInteger(priority) || priority < 0 || priority > 100) {
+      setError("League priority must be a whole number from 0 to 100.");
+      return;
+    }
+    const key = `${sport}/${league}`;
+    setSavingPriority(key);
+    setError(null);
+    try {
+      await api.updateCatalogLeaguePriority(sport, league, priority);
+      await loadCatalogData();
+    } catch (err: any) {
+      setError(err.message || "Failed to save league priority");
+    } finally {
+      setSavingPriority(null);
+    }
+  };
+
+  const handleDeleteLeaguePriority = async (sport: string, league: string) => {
+    const key = `${sport}/${league}`;
+    setSavingPriority(key);
+    setError(null);
+    try {
+      await api.deleteCatalogLeaguePriority(sport, league);
+      await loadCatalogData();
+    } catch (err: any) {
+      setError(err.message || "Failed to remove league priority");
+    } finally {
+      setSavingPriority(null);
+    }
+  };
+
+  const handleAddLeaguePriority = async () => {
+    if (!newPrioritySport.trim() || !newPriorityLeague.trim()) return;
+    await handleSaveLeaguePriority(newPrioritySport, newPriorityLeague, newPriorityValue);
+    setNewPriorityLeague("");
   };
 
   const handleSportSetting = async (sport: string, enabled: boolean) => {
@@ -125,7 +178,7 @@ export const CatalogPage: React.FC = () => {
     setRefreshMessage("Starting Fanatics Markets refresh...");
     setError(null);
     try {
-      const accepted = await api.refreshCatalog();
+      const accepted = await api.refreshCatalog(localDay());
       let job = await api.getCatalogJob(accepted.job_id);
       while (job.state === "running") {
         await new Promise((resolve) => window.setTimeout(resolve, 1000));
@@ -230,6 +283,35 @@ export const CatalogPage: React.FC = () => {
           ))}
           {sportSettings.length === 0 && <Typography variant="body2" color="text.secondary">No catalog sports discovered yet.</Typography>}
         </Box>
+      </Card>
+
+      <Card sx={{ p: 2.5, bgcolor: "background.paper" }}>
+        <Typography variant="h6" sx={{ fontWeight: 700 }}>League priority for suggestions</Typography>
+        <Typography variant="body2" sx={{ color: "text.secondary", mb: 2 }}>
+          Higher numbers are considered first within the same sport when discovering matches and generating Best Today. Unlisted leagues rank at 0.
+        </Typography>
+        <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap", mb: 2 }}>
+          <TextField size="small" label="Sport" value={newPrioritySport} onChange={(event) => setNewPrioritySport(event.target.value)} />
+          <TextField size="small" label="League" placeholder="e.g. europa_league" value={newPriorityLeague} onChange={(event) => setNewPriorityLeague(event.target.value)} />
+          <TextField size="small" label="Priority (0-100)" type="number" value={newPriorityValue} onChange={(event) => setNewPriorityValue(event.target.value)} inputProps={{ min: 0, max: 100, step: 1 }} />
+          <Button variant="outlined" onClick={() => void handleAddLeaguePriority()} disabled={!newPriorityLeague.trim() || savingPriority !== null}>Add / save</Button>
+        </Box>
+        <TableContainer>
+          <Table size="small" aria-label="League priority table">
+            <TableHead><TableRow><TableCell sx={{ fontWeight: 700 }}>Sport</TableCell><TableCell sx={{ fontWeight: 700 }}>League</TableCell><TableCell sx={{ fontWeight: 700 }}>Priority</TableCell><TableCell sx={{ fontWeight: 700 }}>Action</TableCell></TableRow></TableHead>
+            <TableBody>
+              {leaguePriorities.map((item) => {
+                const key = `${item.sport}/${item.league}`;
+                return <TableRow key={key} hover>
+                  <TableCell>{item.sport}</TableCell><TableCell>{item.league}</TableCell>
+                  <TableCell><TextField size="small" type="number" value={priorityDrafts[key] ?? String(item.priority)} onChange={(event) => setPriorityDrafts((current) => ({ ...current, [key]: event.target.value }))} inputProps={{ min: 0, max: 100, step: 1 }} sx={{ width: 110 }} /></TableCell>
+                  <TableCell><Box sx={{ display: "flex", gap: 1 }}><Button size="small" onClick={() => void handleSaveLeaguePriority(item.sport, item.league, priorityDrafts[key] ?? String(item.priority))} disabled={savingPriority !== null}>Save</Button><Button size="small" color="warning" onClick={() => void handleDeleteLeaguePriority(item.sport, item.league)} disabled={savingPriority !== null}>Remove</Button></Box></TableCell>
+                </TableRow>;
+              })}
+              {leaguePriorities.length === 0 && <TableRow><TableCell colSpan={4} sx={{ color: "text.secondary" }}>No league priorities configured.</TableCell></TableRow>}
+            </TableBody>
+          </Table>
+        </TableContainer>
       </Card>
 
       {/* Operational Health KPIs */}

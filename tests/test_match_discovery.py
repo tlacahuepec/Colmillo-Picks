@@ -121,6 +121,21 @@ def test_discover_matches_normalizes_grouped_llm_response() -> None:
     assert match["data_quality"]["confidence"] == "medium"
 
 
+def test_discovery_applies_user_league_priority_after_verification() -> None:
+    response = _discovery_response("soccer")
+    response["sports"]["soccer"]["matches"].append({
+        **response["sports"]["soccer"]["matches"][0],
+        "home_team": "Roma", "away_team": "Lyon", "league": "europa_league",
+        "competition": "UEFA Europa League", "kickoff_utc": "2030-06-01T21:00:00Z",
+    })
+    fake_llm = _FakeLLMClient({"soccer": response})
+    result = MatchDiscoveryClient(client=fake_llm).discover_matches(
+        date_utc="2030-06-01", sports=["soccer"], limit_per_sport=2,
+        league_priorities={"soccer": {"premier_league": 10, "europa_league": 95}},
+    )
+    assert result["results"]["soccer"]["matches"][0]["league"] == "europa_league"
+
+
 def test_discover_matches_keeps_successful_sports_when_one_provider_call_fails() -> None:
     fake_llm = _FakeLLMClient({
         "soccer": _discovery_response("soccer"),
@@ -224,7 +239,7 @@ def test_discover_matches_preserves_informational_error_from_llm() -> None:
     assert soccer["error"] == "Limited verifiable match information available for 2030-06-01."
 
 
-def test_discovery_withholds_uncited_or_incomplete_fixture_candidates() -> None:
+def test_discovery_uses_provider_evidence_but_withholds_incomplete_fixture_candidates() -> None:
     response = {
         "sports": {
             "soccer": {
@@ -239,13 +254,12 @@ def test_discovery_withholds_uncited_or_incomplete_fixture_candidates() -> None:
 
     sport_result = client.discover_matches(date_utc="2030-06-01", sports=["soccer"], limit_per_sport=5)["results"]["soccer"]
 
-    assert sport_result["matches"] == []
-    assert sport_result["error"] is None
+    assert [match["home_team"] for match in sport_result["matches"]] == ["Arsenal"]
+    assert sport_result["matches"][0]["sources"][0]["grounded"] is True
     assert sport_result["data_quality"] == {
-        "status": "unavailable",
-        "verified_count": 0,
-        "rejected_counts": {"missing_citation": 1, "missing_kickoff": 1},
-        "reason": "No verifiable upcoming fixtures were returned.",
+        "status": "verified",
+        "verified_count": 1,
+        "rejected_counts": {"missing_kickoff": 1},
     }
 
 
@@ -258,6 +272,33 @@ def test_discovery_withholds_model_authored_url_without_provider_grounding() -> 
     assert sport_result["matches"] == []
     assert sport_result["data_quality"]["status"] == "unavailable"
     assert sport_result["data_quality"]["rejected_counts"] == {"missing_citation": 1}
+
+
+def test_discovery_uses_provider_grounding_when_model_omits_the_citation() -> None:
+    from match_discovery import _normalize_sport_result
+
+    result = _normalize_sport_result(
+        raw={
+            "grounding_sources": [{"title": "Official schedule", "url": "https://example.com/schedule"}],
+            "sports": {"nfl": {"matches": [{
+                "home_team": "A", "away_team": "B", "event_date": "2030-06-01",
+                "league": "nfl", "kickoff_utc": "2030-06-01T19:00:00Z",
+            }]}},
+        }, sport="nfl", date_utc="2030-06-01", limit_per_sport=3,
+    )
+
+    assert result["matches"][0]["sources"] == [{"label": "Official schedule", "url": "https://example.com/schedule", "grounded": True}]
+
+
+def test_discovery_retains_unknown_competition_with_a_stable_key() -> None:
+    from match_discovery import _normalize_match
+
+    match = _normalize_match(
+        item={"home_team": "Mexico", "away_team": "USA", "competition": "International Friendly"},
+        sport="soccer", date_utc="2030-06-01", source_provider=None, source_model=None,
+        fallback_sources=[], grounding_sources=[],
+    )
+    assert match["league"] == "international_friendly"
 
 
 class TestMatchesRequestedDateFilter:
