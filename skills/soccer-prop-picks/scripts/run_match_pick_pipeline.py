@@ -16,6 +16,7 @@ from dependency_bundle import (
 )
 from llm_fixture_provider import LLMFixtureProvider
 from llm.provider_adapter import build_enrich_with_llm
+from normalizers import normalize_team_name
 from pipeline_service import PipelineServiceError, run_pipeline, run_pipeline_with_payload
 from render_pick_report import render_report
 from provider_config import LLMFixtureProviderConfig
@@ -57,13 +58,15 @@ class ParsedMatchQuery(tuple):
 
 _MIN_TOP_N = 1
 _MAX_TOP_N = 10
+# Spaced separators are tried before a bare hyphen so hyphenated club names
+# ("Paris Saint-Germain", "Al-Hilal") survive; the bare hyphen still splits "juve-milan".
+_TEAM_SEPARATOR_PATTERNS = (r"\s+-\s+", r"\s+vs\.?\s+", r"\s+v\.?\s+", r"\s*-\s*")
 
 
 def _normalize_team_name(raw_team: str) -> str:
-    parts = [part for part in raw_team.strip().split() if part]
-    if not parts:
+    if not raw_team.strip():
         raise ValueError("Team name cannot be empty")
-    return " ".join(part.capitalize() for part in parts)
+    return normalize_team_name(raw_team)
 
 
 def _normalize_match_date(raw_date: str) -> str:
@@ -96,7 +99,7 @@ def parse_match_query(match_query: str) -> ParsedMatchQuery:
     teams_text = (text[: date_match.start()] + text[date_match.end() :]).strip(" ,;")
     teams_text = re.sub(r"\b(for|on)\s*$", "", teams_text, flags=re.IGNORECASE).strip()
     team_parts: tuple[str, str] | None = None
-    for separator_pattern in (r"\s*-\s*", r"\s+vs\.?\s+", r"\s+v\.?\s+"):
+    for separator_pattern in _TEAM_SEPARATOR_PATTERNS:
         parts = re.split(separator_pattern, teams_text, maxsplit=1, flags=re.IGNORECASE)
         if len(parts) == 2:
             team_parts = (parts[0], parts[1])

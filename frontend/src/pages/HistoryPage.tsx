@@ -16,13 +16,13 @@ import {
   TableHead,
   TableRow,
   Paper,
-  CircularProgress,
   Alert,
   Accordion,
   AccordionSummary,
   AccordionDetails,
   Divider,
   Chip,
+  CircularProgress,
 } from "@mui/material";
 import {
   ChevronDown,
@@ -30,17 +30,21 @@ import {
   ChevronRight,
   Activity,
   Save,
-  CheckCircle2,
   Trophy,
   History as HistoryIcon,
   RotateCcw,
-} from "lucide-react";
+} from "../components/Common/icons";
 import { api } from "../api/client";
 import { HitRateSummary, OutcomeRecord, PickDetail, PickSummary } from "../api/types";
+import { JsonBlock } from "../components/Common/JsonBlock";
+import { LoadingBlock } from "../components/Common/LoadingBlock";
 import { MarkdownRenderer } from "../components/Common/MarkdownRenderer";
+import { PageHeader } from "../components/Common/PageHeader";
+import { SelectableList, SelectableListItem } from "../components/Common/SelectableList";
 import { isRecord, loadPageDraft, savePageDraft } from "../state/pageDrafts";
 import { runState } from "../state/runStatus";
 import { pickNflRecommendationSummary } from "../state/nflRecommendation";
+import { formatDateTime, formatDuration } from "../utils/format";
 
 type OutcomeResult = "win" | "loss" | "push" | "void";
 type HistoryDraft = { sportFilter: string; pageSize: number; page: number; selectedId: string | null; gradingDrafts: Record<string, Partial<Record<number, OutcomeResult>>> };
@@ -69,6 +73,8 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ onNavigateToDiagnostic
   // ---- Filter & Pagination State ----
   const [sportFilter, setSportFilter] = useState<string>(initialDraft.sportFilter);
   const [pageSize, setPageSize] = useState<number>(initialDraft.pageSize);
+  // The slider shows its live value while dragging; the list only reloads once a size is committed.
+  const [pageSizeDraft, setPageSizeDraft] = useState<number>(initialDraft.pageSize);
   const [page, setPage] = useState<number>(initialDraft.page);
 
   // ---- Data State ----
@@ -93,6 +99,7 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ onNavigateToDiagnostic
   // ---- Hit Rate State ----
   const [hitRate, setHitRate] = useState<HitRateSummary | null>(null);
   const detailRequestRef = useRef(0);
+  const listRequestRef = useRef(0);
 
   useEffect(() => {
     savePageDraft("history", { sportFilter, pageSize, page, selectedId, gradingDrafts });
@@ -118,11 +125,14 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ onNavigateToDiagnostic
   };
 
   const loadPicksList = async () => {
+    // Responses can arrive out of order when filters change quickly; only the latest request may update the page.
+    const requestId = ++listRequestRef.current;
     setLoadingList(true);
     setListError(null);
     try {
       const sportParam = sportFilter !== "All" ? sportFilter.toLowerCase() : undefined;
       const resp = await api.listPicks(pageSize, page * pageSize, sportParam);
+      if (listRequestRef.current !== requestId) return;
       const items = resp.items || [];
       setPicks(items);
 
@@ -136,9 +146,10 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ onNavigateToDiagnostic
         setPickDetail(null);
       }
     } catch (err: any) {
+      if (listRequestRef.current !== requestId) return;
       setListError(err.message || "Failed to load pick history");
     } finally {
-      setLoadingList(false);
+      if (listRequestRef.current === requestId) setLoadingList(false);
     }
   };
 
@@ -237,70 +248,65 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ onNavigateToDiagnostic
 
   return (
     <Box sx={{ display: "flex", flexDirection: "column", gap: 3.5, pb: 6 }}>
-      {/* Page Header */}
-      <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 2 }}>
-        <Box>
-          <Typography variant="h4" sx={{ fontWeight: 800, letterSpacing: "-0.02em", color: "#FFF" }}>
-            Pick History
-          </Typography>
-          <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>
-            Recent pipeline runs persisted in the database with outcome grading and hit-rate analytics.
-          </Typography>
-        </Box>
-
-        {/* Hit Rate Metric Header Card */}
-        {hitRate && (
-          <Card
-            sx={{
-              p: 2,
-              bgcolor: "background.paper",
-              border: "1px solid rgba(6, 182, 212, 0.3)",
-              display: "flex",
-              alignItems: "center",
-              gap: 2.5,
-            }}
-          >
-            <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
-              <Trophy size={28} color="#06B6D4" />
-              <Box>
-                <Typography variant="caption" sx={{ color: "text.secondary", textTransform: "uppercase", fontWeight: 700 }}>
-                  Win Rate
-                </Typography>
-                <Typography variant="h5" sx={{ fontWeight: 800, color: "success.main", fontFamily: "monospace" }}>
-                  {hitRate.hit_rate != null ? `${(hitRate.hit_rate * 100).toFixed(1)}%` : "—"}
-                </Typography>
+      <PageHeader
+        title="Pick History"
+        description="Recent pipeline runs persisted in the database with outcome grading and hit-rate analytics."
+        actions={
+          /* Hit Rate Metric Header Card */
+          hitRate && (
+            <Card
+              sx={{
+                p: 2,
+                bgcolor: "background.paper",
+                border: "1px solid rgba(6, 182, 212, 0.3)",
+                display: "flex",
+                alignItems: "center",
+                gap: 2.5,
+              }}
+            >
+              <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+                <Trophy size={28} color="#06B6D4" />
+                <Box>
+                  <Typography variant="caption" sx={{ color: "text.secondary", textTransform: "uppercase", fontWeight: 700 }}>
+                    Win Rate
+                  </Typography>
+                  <Typography variant="h5" component="p" sx={{ fontWeight: 800, color: "success.main", fontFamily: "monospace" }}>
+                    {hitRate.hit_rate != null ? `${(hitRate.hit_rate * 100).toFixed(1)}%` : "—"}
+                  </Typography>
+                </Box>
               </Box>
-            </Box>
 
-            <Divider orientation="vertical" flexItem sx={{ borderColor: "rgba(255,255,255,0.1)" }} />
+              <Divider orientation="vertical" flexItem sx={{ borderColor: "rgba(255,255,255,0.1)" }} />
 
-            <Box>
-              <Typography variant="body2" sx={{ fontWeight: 700 }}>
-                {hitRate.totals.win}W / {hitRate.totals.loss}L of {hitRate.decided}
-              </Typography>
-              {(hitRate.totals.push || hitRate.totals.void) && (
-                <Typography variant="caption" sx={{ color: "text.secondary" }}>
-                  push: {hitRate.totals.push || 0} · void: {hitRate.totals.void || 0}
+              <Box>
+                <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                  {hitRate.totals.win}W / {hitRate.totals.loss}L of {hitRate.decided}
                 </Typography>
-              )}
-            </Box>
-          </Card>
-        )}
-      </Box>
+                {Boolean(hitRate.totals.push || hitRate.totals.void) && (
+                  <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                    push: {hitRate.totals.push || 0} · void: {hitRate.totals.void || 0}
+                  </Typography>
+                )}
+              </Box>
+            </Card>
+          )
+        }
+      />
 
       {/* Main Grid: Left Controls & List, Right Detail */}
       <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", lg: "380px 1fr" }, gap: 3, alignItems: "start" }}>
         {/* Left Column: Filter, Pagination & Run List */}
         <Box sx={{ display: "flex", flexDirection: "column", gap: 2 }}>
           <Card sx={{ p: 2.5, bgcolor: "background.paper", border: "1px solid rgba(255,255,255,0.08)" }}>
-            <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 2 }}>
+            <Typography variant="subtitle2" component="h2" sx={{ fontWeight: 700, mb: 2 }}>
               Filters & Pagination
             </Typography>
 
             <Box sx={{ display: "flex", flexDirection: "column", gap: 2 }}>
               <FormControl fullWidth size="small">
-                <InputLabel>Filter by sport</InputLabel>
+                <InputLabel id="history-sport-filter-label">Filter by sport</InputLabel>
                 <Select
+                  labelId="history-sport-filter-label"
                   value={sportFilter}
                   label="Filter by sport"
                   onChange={(e) => {
@@ -318,11 +324,13 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ onNavigateToDiagnostic
 
               <Box sx={{ px: 1 }}>
                 <Typography variant="caption" sx={{ color: "text.secondary" }}>
-                  Page size: <strong>{pageSize}</strong>
+                  Page size: <strong>{pageSizeDraft}</strong>
                 </Typography>
                 <Slider
-                  value={pageSize}
-                  onChange={(_, val) => {
+                  aria-label="Page size"
+                  value={pageSizeDraft}
+                  onChange={(_, val) => setPageSizeDraft(val as number)}
+                  onChangeCommitted={(_, val) => {
                     setPageSize(val as number);
                     setPage(0);
                   }}
@@ -363,7 +371,7 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ onNavigateToDiagnostic
           {/* Runs List */}
           <Card sx={{ bgcolor: "background.paper", border: "1px solid rgba(255,255,255,0.08)", overflow: "hidden" }}>
             <Box sx={{ p: 2, borderBottom: "1px solid rgba(255,255,255,0.08)", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+              <Typography variant="subtitle2" component="h2" sx={{ fontWeight: 700 }}>
                 Past Runs ({picks.length})
               </Typography>
               <Button size="small" onClick={loadPicksList} startIcon={<RotateCcw size={14} />}>
@@ -372,12 +380,12 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ onNavigateToDiagnostic
             </Box>
 
             {loadingList ? (
-              <Box sx={{ p: 4, textAlign: "center" }}>
-                <CircularProgress size={24} />
-              </Box>
+              <LoadingBlock label="Loading past runs..." size={24} padding={3} />
             ) : listError ? (
               <Box sx={{ p: 2 }}>
-                <Alert severity="error">{listError}</Alert>
+                <Alert severity="error" action={<Button color="inherit" size="small" onClick={loadPicksList}>Retry</Button>}>
+                  {listError}
+                </Alert>
               </Box>
             ) : picks.length === 0 ? (
               <Box sx={{ p: 3, textAlign: "center" }}>
@@ -386,29 +394,18 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ onNavigateToDiagnostic
                 </Typography>
               </Box>
             ) : (
-              <Box sx={{ maxHeight: 600, overflowY: "auto", display: "flex", flexDirection: "column" }}>
+              <SelectableList aria-label="Past runs">
                 {picks.map((item) => {
                   const isSelected = item.id === selectedId;
                   return (
-                    <Box
-                      key={item.id}
-                      onClick={() => handleSelectPick(item.id)}
-                      sx={{
-                        p: 1.8,
-                        borderBottom: "1px solid rgba(255,255,255,0.05)",
-                        cursor: "pointer",
-                        bgcolor: isSelected ? "rgba(6, 182, 212, 0.12)" : "transparent",
-                        borderLeft: isSelected ? "3px solid #06B6D4" : "3px solid transparent",
-                        "&:hover": { bgcolor: isSelected ? "rgba(6, 182, 212, 0.16)" : "rgba(255,255,255,0.03)" },
-                      }}
-                    >
+                    <SelectableListItem key={item.id} selected={isSelected} onSelect={() => handleSelectPick(item.id)}>
                       <Typography variant="caption" sx={{ color: "text.secondary", fontFamily: "monospace", display: "block" }}>
-                        {item.created_at}
+                        {formatDateTime(item.created_at)}
                       </Typography>
-                      <Typography variant="body2" sx={{ fontWeight: 700, color: isSelected ? "#06B6D4" : "#FFF", mt: 0.3 }}>
+                      <Typography variant="body2" component="span" sx={{ display: "block", fontWeight: 700, color: isSelected ? "#06B6D4" : "#FFF", mt: 0.3 }}>
                         {item.display_title}
                       </Typography>
-                      <Box sx={{ display: "flex", alignItems: "center", gap: 1, mt: 0.8, flexWrap: "wrap" }}>
+                      <Box component="span" sx={{ display: "flex", alignItems: "center", gap: 1, mt: 0.8, flexWrap: "wrap" }}>
                         {item.sport && (
                           <Chip label={item.sport} size="small" sx={{ fontSize: "0.68rem", height: 20, bgcolor: "rgba(255,255,255,0.08)" }} />
                         )}
@@ -419,10 +416,10 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ onNavigateToDiagnostic
                           sx={{ fontSize: "0.68rem", height: 20 }}
                         />
                       </Box>
-                    </Box>
+                    </SelectableListItem>
                   );
                 })}
-              </Box>
+              </SelectableList>
             )}
           </Card>
         </Box>
@@ -430,18 +427,20 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ onNavigateToDiagnostic
         {/* Right Column: Selected Pick Inspection & Outcome Grading */}
         <Box>
           {loadingDetail ? (
-            <Card sx={{ p: 6, textAlign: "center", bgcolor: "background.paper" }}>
-              <CircularProgress size={32} />
-              <Typography variant="body2" sx={{ color: "text.secondary", mt: 2 }}>
-                Loading pick details...
-              </Typography>
+            <Card sx={{ bgcolor: "background.paper" }}>
+              <LoadingBlock label="Loading pick details..." size={32} padding={6} />
             </Card>
           ) : detailError ? (
-            <Alert severity="error">{detailError}</Alert>
+            <Alert
+              severity="error"
+              action={selectedId ? <Button color="inherit" size="small" onClick={() => void handleSelectPick(selectedId)}>Retry</Button> : undefined}
+            >
+              {detailError}
+            </Alert>
           ) : !pickDetail ? (
             <Card sx={{ p: 6, textAlign: "center", bgcolor: "background.paper", borderStyle: "dashed" }}>
-              <HistoryIcon size={40} color="#64748B" style={{ marginBottom: 12 }} />
-              <Typography variant="h6" sx={{ color: "text.secondary" }}>
+              <HistoryIcon size={40} color="#7A8AA3" style={{ marginBottom: 12 }} />
+              <Typography variant="h6" component="p" sx={{ color: "text.secondary" }}>
                 Select a past run from the list to view its stored report & grade outcomes
               </Typography>
             </Card>
@@ -463,11 +462,11 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ onNavigateToDiagnostic
                 }}
               >
                 <Box>
-                  <Typography variant="h6" sx={{ fontWeight: 800, color: "#FFF" }}>
+                  <Typography variant="h6" component="h2" sx={{ fontWeight: 800, color: "#FFF" }}>
                     {pickDetail.display_title}
                   </Typography>
                   <Typography variant="caption" sx={{ color: "text.secondary" }}>
-                    id <code>{pickDetail.id}</code> · status <code>{pickDetail.status}</code> · created {pickDetail.created_at} · latency {pickDetail.latency_ms ?? "—"} ms
+                    id <code>{pickDetail.id}</code> · status <code>{pickDetail.status}</code> · created {formatDateTime(pickDetail.created_at)} · latency {formatDuration(pickDetail.latency_ms)}
                   </Typography>
                 </Box>
 
@@ -503,16 +502,12 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ onNavigateToDiagnostic
               {pickDetail.request && (
                 <Accordion sx={{ bgcolor: "background.paper", border: "1px solid rgba(255,255,255,0.08)" }}>
                   <AccordionSummary expandIcon={<ChevronDown size={18} color="#94A3B8" />}>
-                    <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+                    <Typography variant="subtitle2" component="span" sx={{ fontWeight: 700 }}>
                       Original Request
                     </Typography>
                   </AccordionSummary>
                   <AccordionDetails>
-                    <Box sx={{ bgcolor: "#070B14", p: 2, borderRadius: "6px", overflowX: "auto" }}>
-                      <pre style={{ margin: 0, fontFamily: "monospace", fontSize: "0.8rem", color: "#E2E8F0" }}>
-                        {JSON.stringify(pickDetail.request, null, 2)}
-                      </pre>
-                    </Box>
+                    <JsonBlock label="Original request" value={pickDetail.request} />
                   </AccordionDetails>
                 </Accordion>
               )}
@@ -528,16 +523,12 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ onNavigateToDiagnostic
               {pickDetail.trace && (
                 <Accordion sx={{ bgcolor: "background.paper", border: "1px solid rgba(255,255,255,0.08)" }}>
                   <AccordionSummary expandIcon={<ChevronDown size={18} color="#94A3B8" />}>
-                    <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+                    <Typography variant="subtitle2" component="span" sx={{ fontWeight: 700 }}>
                       Trace
                     </Typography>
                   </AccordionSummary>
                   <AccordionDetails>
-                    <Box sx={{ bgcolor: "#070B14", p: 2, borderRadius: "6px", overflowX: "auto" }}>
-                      <pre style={{ margin: 0, fontFamily: "monospace", fontSize: "0.8rem", color: "#E2E8F0" }}>
-                        {JSON.stringify(pickDetail.trace, null, 2)}
-                      </pre>
-                    </Box>
+                    <JsonBlock label="Trace" value={pickDetail.trace} />
                   </AccordionDetails>
                 </Accordion>
               )}
@@ -546,16 +537,12 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ onNavigateToDiagnostic
               {pickDetail.match_inputs && (
                 <Accordion sx={{ bgcolor: "background.paper", border: "1px solid rgba(255,255,255,0.08)" }}>
                   <AccordionSummary expandIcon={<ChevronDown size={18} color="#94A3B8" />}>
-                    <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+                    <Typography variant="subtitle2" component="span" sx={{ fontWeight: 700 }}>
                       Match Inputs
                     </Typography>
                   </AccordionSummary>
                   <AccordionDetails>
-                    <Box sx={{ bgcolor: "#070B14", p: 2, borderRadius: "6px", overflowX: "auto" }}>
-                      <pre style={{ margin: 0, fontFamily: "monospace", fontSize: "0.8rem", color: "#E2E8F0" }}>
-                        {JSON.stringify(pickDetail.match_inputs, null, 2)}
-                      </pre>
-                    </Box>
+                    <JsonBlock label="Match inputs" value={pickDetail.match_inputs} />
                   </AccordionDetails>
                 </Accordion>
               )}
@@ -565,7 +552,7 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ onNavigateToDiagnostic
               {/* ========================================================================= */}
               {pickDetail.status === "success" && (
                 <Card sx={{ p: 3, bgcolor: "background.paper", border: "1px solid rgba(255,255,255,0.08)" }}>
-                  <Typography variant="h6" sx={{ fontWeight: 700, mb: 0.5 }}>
+                  <Typography variant="h6" component="h2" sx={{ fontWeight: 700, mb: 0.5 }}>
                     Outcomes & Grading
                   </Typography>
                   <Typography variant="caption" sx={{ color: "text.secondary", display: "block", mb: 2 }}>
@@ -579,7 +566,7 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ onNavigateToDiagnostic
                         {existingOutcomes.length} outcome(s) already recorded:
                       </Typography>
                       <TableContainer component={Paper} elevation={0} sx={{ bgcolor: "rgba(0,0,0,0.3)", border: "1px solid rgba(255,255,255,0.06)" }}>
-                        <Table size="small">
+                        <Table size="small" aria-label="Recorded outcomes">
                           <TableHead>
                             <TableRow>
                               <TableCell sx={{ color: "text.secondary", fontWeight: 700 }}>Rank</TableCell>
@@ -622,13 +609,13 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ onNavigateToDiagnostic
 
                   {/* Interactive Grading Form */}
                   {(!pickDetail.scores || pickDetail.scores.length === 0) ? (
-                    <Alert severity="info">No scored picks to grade in this run.</Alert>
+                    <Alert severity="info" role="status">No scored picks to grade in this run.</Alert>
                   ) : (
                     <Box sx={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                      {outcomeSuccess && <Alert severity="success">{outcomeSuccess}</Alert>}
+                      {outcomeSuccess && <Alert severity="success" role="status">{outcomeSuccess}</Alert>}
                       {outcomeError && <Alert severity="error">{outcomeError}</Alert>}
 
-                      <Box sx={{ display: "flex", flexDirection: "column", gap: 1.5 }}>
+                      <Box component="ul" sx={{ m: 0, p: 0, listStyle: "none", display: "flex", flexDirection: "column", gap: 1.5 }}>
                         {pickDetail.scores.map((score, idx) => {
                           const rank = score.rank || idx + 1;
                           const player = score.subject_name || score.player || score.name || "Unknown";
@@ -637,6 +624,7 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ onNavigateToDiagnostic
 
                           return (
                             <Paper
+                              component="li"
                               key={rank}
                               elevation={0}
                               sx={{
@@ -647,6 +635,7 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ onNavigateToDiagnostic
                                 display: "flex",
                                 justifyContent: "space-between",
                                 alignItems: "center",
+                                flexWrap: "wrap",
                                 gap: 2,
                               }}
                             >
@@ -696,7 +685,7 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ onNavigateToDiagnostic
                         color="primary"
                         onClick={handleSaveOutcomes}
                         disabled={savingOutcomes || !hasOutcomeChanges}
-                        startIcon={savingOutcomes ? <CircularProgress size={16} color="inherit" /> : <Save size={16} />}
+                        startIcon={savingOutcomes ? <CircularProgress size={16} color="inherit" aria-hidden="true" /> : <Save size={16} />}
                         sx={{ alignSelf: "flex-start", mt: 1, fontWeight: 700 }}
                       >
                         {savingOutcomes ? "Saving Outcomes..." : "Save outcomes"}

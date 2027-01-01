@@ -25,7 +25,11 @@ graph LR
 
 ## Provider Setup
 
-The MLB module uses placeholder data by default. To wire real providers, set environment variables per provider type:
+Live collection reads the schedule, probable pitchers, lineups, weather, ballpark and
+player statistics from MLB StatsAPI, and prop lines from The Odds API
+(`THE_ODDS_API_KEY`). Deterministic sample data is used only when explicitly enabled.
+The `MLB_*` variables and cache TTLs below describe the planned provider model; the
+code does not read them yet.
 
 | Provider Type | Env Var | Description |
 |---------------|---------|-------------|
@@ -49,7 +53,12 @@ Cache decisions (hit/miss/expired) are logged per request for observability.
 
 The scoring engine (`baseball_scoring.py`) evaluates players across weighted factors:
 
-- **Rate stats** — hits/game, HR/game, K/game (season + last-5 trending)
+- **Rate stats** — hits/game, HR/game, K/game (season + last-5 trending). `mlb_player_stats.py`
+  divides StatsAPI season totals by games played and averages the five most recent games before
+  the game date (fewer when fewer were played). Batters use hitting stats and probable pitchers
+  use pitching stats; outs come from innings pitched. Stats attach only when the StatsAPI person
+  ID and name match the lineup slot or pitcher, and `data_quality.stats_status` reports `ok`,
+  `partial` or `unavailable`. Missing or malformed values stay missing.
 - **Matchup** — Batter handedness vs. pitcher handedness advantage
 - **Park/weather** — Park factor, HR factor, temperature, wind direction
 - **Vegas context** — Team implied total, batting order position

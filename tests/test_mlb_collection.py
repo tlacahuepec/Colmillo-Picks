@@ -85,12 +85,17 @@ class FakeLineups:
 
 
 class FakePlayerStats:
-    def get_player_stats(self, *, player_id: int, season: int | None = None) -> MLBPlayerStatsResult:
+    _NAMES = {1: "Aaron Judge", 2: "Rafael Devers", 543037: "Gerrit Cole", 543038: "Chris Sale"}
+
+    def get_player_stats(
+        self, *, player_id: int, season: int | None = None, group: str | None = None
+    ) -> MLBPlayerStatsResult:
         return MLBPlayerStatsResult(
             meta=_fresh_meta(),
             player_id=player_id,
-            season_stats={"avg": ".310", "homeRuns": 25},
-            game_log=[{"date": "2026-06-14", "hits": 2}],
+            player_name=self._NAMES.get(player_id),
+            season_stats={"gamesPlayed": 60, "strikeOuts": 50, "baseOnBalls": 20},
+            game_log=[{"date": "2026-06-14", "strikeOuts": 1, "baseOnBalls": 0}],
         )
 
 

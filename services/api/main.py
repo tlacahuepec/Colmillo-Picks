@@ -11,11 +11,13 @@ from __future__ import annotations
 import json
 import logging
 import os
+import sqlite3
 import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
+from zoneinfo import ZoneInfo
 
 # Make the repo root and soccer-prop-picks scripts importable without packaging.
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -51,6 +53,7 @@ from services.api.middleware import (  # noqa: E402
     APIKeyAuthMiddleware,
     RequestLoggingMiddleware,
 )
+from services.api.scheduled_kickoff import verified_kickoff_utc  # noqa: E402
 from services.api.sentry import init_sentry_if_configured  # noqa: E402
 from services.catalog.refresh import run_fanatics_refresh, start_fanatics_refresh  # noqa: E402
 from services.catalog.storage import CatalogStore  # noqa: E402
@@ -84,16 +87,29 @@ class PicksRequest(BaseModel):
     )
 
 
+def _catalog_refresh_default_date() -> str:
+    """Use the customer's calendar day, never UTC slicing, for catalog refreshes."""
+    return datetime.now(ZoneInfo(os.getenv("COLMILLO_TIMEZONE", "America/Chicago"))).date().isoformat()
+
+
 class CatalogRefreshRequest(BaseModel):
     """Request one bounded catalog refresh for a calendar day."""
 
-    date: str = Field(..., pattern=r"^\d{4}-\d{2}-\d{2}$")
+    date: str = Field(default_factory=_catalog_refresh_default_date, pattern=r"^\d{4}-\d{2}-\d{2}$")
 
 
 class CatalogSportSettingsRequest(BaseModel):
     """Persistent visibility policy for a discovered catalog sport."""
 
     enabled: bool
+
+
+class CatalogLeaguePriorityRequest(BaseModel):
+    """One user-controlled league ranking within a sport."""
+
+    sport: str = Field(..., min_length=1)
+    league: str = Field(..., min_length=1)
+    priority: int = Field(..., ge=0, le=100)
 
 
 class StructuredPicksRequest(BaseModel):
@@ -653,15 +669,43 @@ def _build_run_ledger():
         return InMemoryRunLedger()
 
 
-def _discovery_cache_key(
-    *, date: str, sports: list[str], limit: int, timezone_name: str | None = None,
-    provider: str | None = None, model: str | None = None,
-) -> str:
-    sports_part = ":".join(sorted(sports))
-    tz_part = timezone_name or "utc"
-    provider_part = (provider or os.getenv("COLMILLO_LLM_PROVIDER") or "gemini").strip().lower()
-    model_part = (model or "default").strip().lower()
-    return f"discovery:v2:{date}:{sports_part}:{limit}:{tz_part}:{provider_part}:{model_part}"
+def _league_priorities_by_sport(
+    catalog_store: CatalogStore, sports: list[str]
+) -> dict[str, dict[str, int]]:
+    items = catalog_store.list_league_priorities()
+    return {
+        sport: {item["league"]: item["priority"] for item in items if item["sport"] == sport}
+        for sport in sports
+    }
+
+
+def _discovery_query(
+    payload: MatchDiscoveryRequest,
+    *,
+    catalog_store: CatalogStore | None = None,
+) -> tuple[list[str], str, dict[str, dict[str, int]]]:
+    """Validate reads and invalidations against the same effective discovery inputs."""
+    from match_discovery import (
+        MatchDiscoveryError, nfl_discovery_timezone, resolve_discovery_target, validate_match_discovery_inputs,
+    )
+
+    try:
+        sports = validate_match_discovery_inputs(
+            date_utc=payload.date, sports=payload.sports, limit_per_sport=payload.limit_per_sport,
+        )
+        provider, model = resolve_discovery_target(payload.llm_provider, payload.llm_model)
+    except MatchDiscoveryError as exc:
+        logging.getLogger("colmillo").warning("match_discovery_failed", extra={"stage": "validation"})
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    zones = {sport: nfl_discovery_timezone(payload.timezone) if sport == "nfl" else payload.timezone
+             for sport in sorted(sports)}
+    priorities = _league_priorities_by_sport(catalog_store, sports) if catalog_store is not None else {}
+    key = json.dumps(
+        [payload.date, zones, payload.limit_per_sport, provider, model, priorities],
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+    return sports, "discovery:v3:" + key, priorities
 
 
 def _build_match_discovery_client(payload: MatchDiscoveryRequest):
@@ -1067,9 +1111,15 @@ def _execute_pipeline_job_inner(*, pick_id: str, request_dict: dict[str, Any], b
     latency_ms = max(0, round((time.perf_counter() - started) * 1000))
     if request_dict.get("_sport_module_path") and "scores" in result:
         result["scores"] = _filter_zero_line_scores(result["scores"])
+    sport = str(request_dict.get("sport") or "basketball") if request_dict.get("_sport_module_path") else "soccer"
+    scheduled_kickoff_utc = verified_kickoff_utc(sport=sport, match_inputs=result.get("match_inputs") or {})
+    if scheduled_kickoff_utc is None:
+        emit("grading.kickoff_unverified", sport=sport)
 
     try:
-        db_module.mark_pick_success(pick_id=pick_id, result=result, latency_ms=latency_ms)
+        db_module.mark_pick_success(
+            pick_id=pick_id, result=result, latency_ms=latency_ms, scheduled_kickoff_utc=scheduled_kickoff_utc
+        )
     except Exception as exc:
         _logger = logging.getLogger("colmillo")
         _logger.error("mark_pick_success_failed", extra={"pick_id": pick_id, "error": str(exc)})
@@ -1251,9 +1301,17 @@ def _execute_slate_record(slate_id, request_dict, job_id):
         jobs_module.mark_slate_job_failed(job_id, str(exc)[:500])
 
 
+def _open_catalog_store() -> CatalogStore:
+    """Open the same persistent catalog for HTTP requests and slate workers."""
+    path = os.getenv("COLMILLO_CATALOG_DB") or os.getenv("COLMILLO_CATALOG_DB_PATH")
+    return CatalogStore(path or _REPO_ROOT / "data" / "catalog.db")
+
+
 def _build_slate_deps(request_dict: dict[str, Any]):
     from match_discovery import MatchDiscoveryClient
     from services.api.slate_orchestration import SlateOrchestrationDeps
+    from services.catalog.read_service import CatalogFirstReader
+    from services.catalog.rollout import CatalogReadMode, resolve_read_mode
     from sport_module import get_sport_module
 
     max_output_tokens = 16000 if "nfl" in request_dict.get("sports", ["nfl"]) else 8192
@@ -1262,10 +1320,16 @@ def _build_slate_deps(request_dict: dict[str, Any]):
         model=request_dict.get("llm_model"),
         max_output_tokens=max_output_tokens,
     )
+    priority_store = _open_catalog_store()
 
     def discover(*, date_utc: str, sports: list[str], limit_per_sport: int, timezone: str | None = None) -> dict[str, Any]:
+        priorities = {
+            sport: {item["league"]: item["priority"] for item in priority_store.list_league_priorities() if item["sport"] == sport}
+            for sport in sports
+        }
         return discovery_client.discover_matches(
-            date_utc=date_utc, sports=sports, limit_per_sport=limit_per_sport, timezone=timezone
+            date_utc=date_utc, sports=sports, limit_per_sport=limit_per_sport, timezone=timezone,
+            league_priorities=priorities,
         )
 
     def run_pipeline(
@@ -1313,21 +1377,18 @@ def _build_slate_deps(request_dict: dict[str, Any]):
         return (0, 0, 0)
 
     catalog_read_fn = None
-    try:
-        from services.catalog.read_service import CatalogFirstReader
-        from services.catalog.rollout import CatalogReadMode, resolve_read_mode
-        from services.catalog.storage import CatalogStore
-
-        read_mode = resolve_read_mode(os.getenv("COLMILLO_CATALOG_READ_MODE", "shadow"))
-        if read_mode != CatalogReadMode.LIVE:
-            db_path = os.getenv("COLMILLO_CATALOG_DB_PATH", "data/catalog.db")
-            catalog_store = CatalogStore(db_path)
+    if resolve_read_mode(os.getenv("COLMILLO_CATALOG_READ_MODE")) != CatalogReadMode.LIVE:
+        try:
+            catalog_store = _open_catalog_store()
+        except (OSError, sqlite3.Error) as exc:
+            logging.getLogger("colmillo").warning(
+                "slate_catalog_unavailable", extra={"exception_type": type(exc).__name__},
+            )
+        else:
             reader = CatalogFirstReader(
                 lookup=lambda s, h, a, d: catalog_store.find_snapshot(sport=s, home_team=h, away_team=a, event_date=d),
             )
             catalog_read_fn = reader.read
-    except Exception:
-        catalog_read_fn = None
 
     return SlateOrchestrationDeps(
         discover_matches=discover,
@@ -1392,13 +1453,13 @@ def create_app() -> FastAPI:
         app.add_middleware(
             CORSMiddleware,
             allow_origins=cors_origins,
-            allow_methods=["GET", "POST", "OPTIONS"],
+            allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
             allow_headers=["Content-Type", "X-API-Key", "X-Admin-API-Key", "X-Request-Id"],
             allow_credentials=False,
         )
 
     db_module.init_db()
-    catalog_store = CatalogStore(os.getenv("COLMILLO_CATALOG_DB", str(_REPO_ROOT / "data" / "catalog.db")))
+    catalog_store = _open_catalog_store()
 
     @app.get("/catalog/events")
     def catalog_events(
@@ -1426,6 +1487,26 @@ def create_app() -> FastAPI:
     ) -> dict[str, Any]:
         try:
             return catalog_store.set_sport_enabled(sport, enabled=payload.enabled)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/catalog/league-priorities")
+    def catalog_league_priorities() -> dict[str, Any]:
+        return {"items": catalog_store.list_league_priorities()}
+
+    @app.put("/catalog/league-priorities")
+    def update_catalog_league_priority(payload: CatalogLeaguePriorityRequest) -> dict[str, Any]:
+        try:
+            return catalog_store.set_league_priority(
+                payload.sport, payload.league, priority=payload.priority
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.delete("/catalog/league-priorities/{sport}/{league}")
+    def delete_catalog_league_priority(sport: str, league: str) -> dict[str, bool]:
+        try:
+            return {"deleted": catalog_store.delete_league_priority(sport, league)}
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -1515,11 +1596,7 @@ def create_app() -> FastAPI:
         import time as _time
         from datetime import datetime, timedelta, timezone as _dt_tz
 
-        from match_discovery import (
-            MatchDiscoveryError,
-            MatchDiscoveryValidationError,
-            validate_match_discovery_inputs,
-        )
+        from match_discovery import MatchDiscoveryError
 
         logger.info(
             "match_discovery_started",
@@ -1527,24 +1604,7 @@ def create_app() -> FastAPI:
         )
         t0 = _time.perf_counter()
 
-        try:
-            sports = validate_match_discovery_inputs(
-                date_utc=payload.date,
-                sports=payload.sports,
-                limit_per_sport=payload.limit_per_sport,
-            )
-        except MatchDiscoveryValidationError as exc:
-            latency_ms = int((_time.perf_counter() - t0) * 1000)
-            logger.warning(
-                "match_discovery_failed",
-                extra={"error": "; ".join(exc.errors), "latency_ms": latency_ms},
-            )
-            raise HTTPException(status_code=400, detail="; ".join(exc.errors)) from exc
-
-        cache_key = _discovery_cache_key(
-            date=payload.date, sports=sports, limit=payload.limit_per_sport,
-            timezone_name=payload.timezone, provider=payload.llm_provider, model=payload.llm_model,
-        )
+        sports, cache_key, priorities = _discovery_query(payload, catalog_store=catalog_store)
         now_iso = datetime.now(_dt_tz.utc).isoformat()
         if not payload.force_refresh:
             cached = catalog_store.get_discovery_cache(cache_key, now=now_iso)
@@ -1553,12 +1613,16 @@ def create_app() -> FastAPI:
 
         try:
             client = _build_match_discovery_client(payload)
-            result = client.discover_matches(
-                date_utc=payload.date,
-                sports=sports,
-                limit_per_sport=payload.limit_per_sport,
-                timezone=payload.timezone,
-            )
+            import inspect
+            kwargs = {
+                "date_utc": payload.date, "sports": sports,
+                "limit_per_sport": payload.limit_per_sport, "timezone": payload.timezone,
+            }
+            # Supports a rolling API/worker deploy where an older discovery
+            # implementation has not yet learned the optional ranking input.
+            if "league_priorities" in inspect.signature(client.discover_matches).parameters:
+                kwargs["league_priorities"] = priorities
+            result = client.discover_matches(**kwargs)
         except MatchDiscoveryError as exc:
             latency_ms = int((_time.perf_counter() - t0) * 1000)
             logger.warning(
@@ -1616,20 +1680,13 @@ def create_app() -> FastAPI:
 
     @app.delete("/matches/discover/cache")
     def clear_match_discovery_cache(payload: MatchDiscoveryRequest) -> dict[str, bool]:
-        from match_discovery import validate_match_discovery_inputs
-        sports = validate_match_discovery_inputs(date_utc=payload.date, sports=payload.sports, limit_per_sport=payload.limit_per_sport)
-        key = _discovery_cache_key(
-            date=payload.date, sports=sports, limit=payload.limit_per_sport,
-            timezone_name=payload.timezone, provider=payload.llm_provider, model=payload.llm_model,
-        )
+        _, key, _ = _discovery_query(payload, catalog_store=catalog_store)
         discarded = catalog_store.clear_discovery_cache(key)
         return {"discarded": discarded}
 
     # ---- Picks (async) ---------------------------------------------------- #
     @app.post("/picks", response_model=PickAcceptedResponse, status_code=202)
-    async def picks(request: Request, background_tasks: BackgroundTasks) -> PickAcceptedResponse:
-        body = await request.json()
-
+    def picks(body: dict[str, Any], background_tasks: BackgroundTasks) -> PickAcceptedResponse:
         if "sport" in body:
             return _handle_structured_picks(body, background_tasks)
         return _handle_legacy_picks(body, background_tasks)

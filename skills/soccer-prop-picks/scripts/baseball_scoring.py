@@ -133,7 +133,8 @@ def _check_missing_data(player: dict[str, Any], market: str) -> bool:
         return False
     avg_key = stat_keys[0]
     critical = [avg_key]
-    player_type = player.get("player_type", "batter")
+    # BaseballModule tags players with "type"; "player_type" is the scorer's own key.
+    player_type = str(player.get("player_type") or player.get("type") or "batter").lower()
     if player_type == "batter":
         critical.append("batting_order")
     return any(player.get(k) is None for k in critical)

@@ -62,8 +62,12 @@ class SoccerModule:
     @property
     def supported_leagues(self) -> set[str]:
         return {
-            "premier_league", "la_liga", "serie_a", "bundesliga",
-            "ligue_1", "mls", "champions_league",
+            "world_cup", "champions_league", "europa_league", "conference_league",
+            "copa_america", "euro", "nations_league", "world_cup_qualifying",
+            "concaaf_gold_cup", "afcon", "premier_league", "la_liga", "serie_a",
+            "bundesliga", "ligue_1", "brasileirao", "liga_mx", "mls",
+            "primeira_liga", "eredivisie", "argentina_primera", "championship",
+            "scottish_premiership", "belgian_pro_league", "turkish_super_lig",
         }
 
     @property

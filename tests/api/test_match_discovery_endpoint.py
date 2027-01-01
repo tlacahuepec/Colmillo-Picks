@@ -117,6 +117,22 @@ def test_post_matches_discover_returns_grouped_sport_matches(
     }]
 
 
+def test_catalog_league_priority_can_be_saved_and_listed(client: TestClient) -> None:
+    initial = client.get("/catalog/league-priorities")
+    assert initial.status_code == 200
+    assert any(item["league"] == "europa_league" for item in initial.json()["items"])
+
+    updated = client.put(
+        "/catalog/league-priorities",
+        json={"sport": "soccer", "league": "Liga MX", "priority": 93},
+    )
+    assert updated.status_code == 200
+    assert updated.json()["league"] == "liga_mx"
+    assert updated.json()["priority"] == 93
+
+    assert client.delete("/catalog/league-priorities/soccer/liga_mx").json() == {"deleted": True}
+
+
 def test_post_matches_discover_returns_400_for_unsupported_sport(client: TestClient) -> None:
     response = client.post(
         "/matches/discover",
@@ -255,3 +271,46 @@ def test_match_discovery_does_not_reuse_a_different_model_cache(
     assert first.json()["cache_status"] == "refreshed"
     assert second.json()["cache_status"] == "refreshed"
     assert len(fake_client.calls) == 2
+
+
+def test_cache_deletion_obeys_browser_auth_and_discovery_validation(monkeypatch) -> None:
+    origin = "https://ui.example.test"
+    monkeypatch.setenv("COLMILLO_UI_ORIGIN", origin)
+    monkeypatch.setenv("COLMILLO_API_KEY", _TEST_API_KEY)
+    route = "/matches/discover/cache"
+    invalid = {"date": "2030-02-30", "sports": ["soccer"]}
+    with TestClient(api_main.create_app(), raise_server_exceptions=False) as client:
+        assert client.request("DELETE", route, json=invalid).status_code == 401
+        preflight = client.options(route, headers={
+            "Origin": origin, "Access-Control-Request-Method": "DELETE",
+            "Access-Control-Request-Headers": "X-API-Key, Content-Type",
+        })
+        assert preflight.status_code == 200
+        assert preflight.headers["access-control-allow-origin"] == origin
+        client.headers.update({"X-API-Key": _TEST_API_KEY})
+        deletion = client.request("DELETE", route, json=invalid)
+        discovery = client.post("/matches/discover", json=invalid)
+        assert deletion.status_code == discovery.status_code == 400
+        assert deletion.json()["detail"] == discovery.json()["detail"]
+
+
+def test_discovery_cache_uses_effective_model_and_nfl_timezone(monkeypatch, client) -> None:
+    fake = _FakeDiscoveryClient(_api_response())
+    monkeypatch.setattr(api_main, "_build_match_discovery_client", lambda _: fake)
+    monkeypatch.setenv("COLMILLO_LLM_PROVIDER", "gemini")
+    monkeypatch.setenv("GEMINI_MODEL", "Model-A")
+    monkeypatch.setenv("COLMILLO_TIMEZONE", "America/Chicago")
+    payload = {"date": "2030-01-01", "sports": ["nfl"]}
+
+    def request(**options):
+        response = client.post("/matches/discover", json={**payload, **options})
+        assert response.status_code == 200
+        return response.json()["cache_status"]
+
+    assert request() == "refreshed"
+    assert request(llm_model="Model-A", timezone="America/Chicago") == "cached"
+    monkeypatch.setenv("GEMINI_MODEL", "Model-B")
+    assert request() == "refreshed"
+    monkeypatch.setenv("COLMILLO_TIMEZONE", "UTC")
+    assert request() == "refreshed"
+    assert len(fake.calls) == 3

@@ -1,21 +1,27 @@
 """The Odds API catalog provider adapter.
 
 Provides normalized betting odds and player proposition lines from The Odds API aggregator.
-Supports live HTTP requests when configured with an API key, and deterministic fixture replay
-for offline testing, CI environments, and hermetic evaluation audits.
+Live HTTP requests require an API key. Deterministic fixture replay is used only when
+explicitly requested with ``TheOddsApiConfig(replay=True)``, for offline tests and audits;
+replayed lines are sample data, not real sportsbook offers. Without a key or an explicit
+replay request the adapter reports the provider unavailable instead of inventing odds.
 """
 
 from __future__ import annotations
 
 import hashlib
 import logging
-from dataclasses import dataclass
+import math
+from contextlib import nullcontext
+from dataclasses import dataclass, replace
+from datetime import datetime, timezone
 from typing import Any, Mapping
 
 import httpx
 
 from services.catalog.contracts import Confidence, SourceObservation
 from services.catalog.providers import (
+    CatalogProviderError,
     ProviderErrorCategory,
     ProviderRequest,
     ProviderResult,
@@ -77,12 +83,15 @@ NBA_MARKET_MAP: Mapping[str, str] = {
 
 @dataclass(frozen=True)
 class TheOddsApiConfig:
+    """Connection settings; ``replay`` serves bundled sample data and never calls the API."""
+
     api_key: str | None = None
     base_url: str = "https://api.the-odds-api.com/v4"
     timeout_seconds: float = 10.0
     regions: str = "us"
     odds_format: str = "american"
     default_bookmakers: tuple[str, ...] = ("draftkings", "fanduel", "betmgm")
+    replay: bool = False
 
 
 # Deterministic offline replay data for CI, local tests, and audits
@@ -321,6 +330,25 @@ def _match_teams(fixture: dict[str, Any], home_team: str, away_team: str) -> boo
     return False
 
 
+def _records(value: object) -> list[dict[str, Any]]:
+    """Reject malformed provider collections before dereferencing their entries."""
+    if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
+        raise CatalogProviderError(ProviderErrorCategory.INVALID_DATA)
+    return value
+
+
+def _fixture_utc_day(start: object) -> str:
+    """Require an unambiguous kickoff when a request specifies a UTC game date."""
+    if isinstance(start, str):
+        try:
+            kickoff = datetime.fromisoformat(start)
+            if kickoff.tzinfo is not None:
+                return kickoff.astimezone(timezone.utc).date().isoformat()
+        except (ValueError, OverflowError) as exc:
+            raise CatalogProviderError(ProviderErrorCategory.INVALID_DATA) from exc
+    raise CatalogProviderError(ProviderErrorCategory.INVALID_DATA)
+
+
 def _generate_synthetic_game_lines(home_team: str, away_team: str) -> dict[str, Any]:
     """Deterministically generate game lines for any match pairing."""
     seed = int(hashlib.md5(f"{home_team}:{away_team}".encode()).hexdigest()[:8], 16)
@@ -350,8 +378,8 @@ def normalize_odds_api_event(
     game_lines: dict[str, Any] = {}
     player_props: list[dict[str, Any]] = []
 
-    bookmakers = raw_event.get("bookmakers", [])
-    if isinstance(bookmakers, list):
+    bookmakers = _records(raw_event.get("bookmakers", []))
+    if bookmakers:
         # Sort bookmakers by preference
         sorted_books = sorted(
             bookmakers,
@@ -367,15 +395,12 @@ def normalize_odds_api_event(
         for book in sorted_books:
             b_key = str(book.get("key", "unknown"))
             b_title = str(book.get("title", b_key))
-            markets = book.get("markets", [])
-            if not isinstance(markets, list):
-                continue
-
-            for market in markets:
+            for market in _records(book.get("markets", [])):
                 m_key = str(market.get("key", ""))
-                outcomes = market.get("outcomes", [])
-                if not isinstance(outcomes, list):
+                internal_market = _map_market_key(sport, m_key)
+                if not internal_market and m_key not in {"h2h", "totals", "spreads"}:
                     continue
+                outcomes = _records(market.get("outcomes", []))
 
                 if m_key == "h2h" and "moneyline" not in game_lines:
                     ml: dict[str, Any] = {}
@@ -420,7 +445,6 @@ def normalize_odds_api_event(
                         game_lines["spread"] = spr
 
                 # Player props normalization
-                internal_market = _map_market_key(sport, m_key)
                 if internal_market:
                     # Group by player
                     by_player: dict[str, dict[str, Any]] = {}
@@ -443,12 +467,18 @@ def normalize_odds_api_event(
                         dedup_key = (player_name.lower(), internal_market)
                         if dedup_key in seen_props:
                             continue
-                        seen_props.add(dedup_key)
                         if vals.get("point") is not None:
+                            try:
+                                line = float(vals["point"])
+                            except (TypeError, ValueError, OverflowError) as exc:
+                                raise CatalogProviderError(ProviderErrorCategory.INVALID_DATA) from exc
+                            if not math.isfinite(line):
+                                raise CatalogProviderError(ProviderErrorCategory.INVALID_DATA)
+                            seen_props.add(dedup_key)
                             player_props.append({
                                 "player_name": player_name,
                                 "market": internal_market,
-                                "line": float(vals["point"]),
+                                "line": line,
                                 "over_odds": vals.get("over_odds"),
                                 "under_odds": vals.get("under_odds"),
                                 "bookmaker": b_title,
@@ -492,14 +522,7 @@ class TheOddsApiAdapter:
         if config is None:
             self._config = TheOddsApiConfig(api_key=env_key)
         elif config.api_key is None and env_key:
-            self._config = TheOddsApiConfig(
-                api_key=env_key,
-                base_url=config.base_url,
-                timeout_seconds=config.timeout_seconds,
-                regions=config.regions,
-                odds_format=config.odds_format,
-                default_bookmakers=config.default_bookmakers,
-            )
+            self._config = replace(config, api_key=env_key)
         else:
             self._config = config
 
@@ -508,10 +531,16 @@ class TheOddsApiAdapter:
         self.used_requests: int | None = None
 
     def fetch(self, request: ProviderRequest) -> ProviderResult:
-        """Fetch odds or props either via live API or deterministic replay."""
+        """Fetch live odds, or replay sample data only when replay was explicitly requested."""
+        if self._config.replay:
+            return self._fetch_replay(request)
         if self._config.api_key:
             return self._fetch_live(request)
-        return self._fetch_replay(request)
+        logger.warning("odds_api_key_missing", extra={"error_code": ProviderErrorCategory.AUTHENTICATION.value})
+        return ProviderResult(
+            provider=self.provider_name, status=ProviderStatus.UNAVAILABLE, retrieved_at=request.requested_at,
+            error_category=ProviderErrorCategory.AUTHENTICATION, retryable=False,
+        )
 
     def _fetch_live(self, request: ProviderRequest) -> ProviderResult:
         sport_key = SPORT_TO_ODDS_API_KEY.get(request.sport.lower(), request.sport)
@@ -531,104 +560,79 @@ class TheOddsApiAdapter:
         if event_id:
             url = f"{self._config.base_url}/sports/{sport_key}/events/{event_id}/odds"
 
+        quota_units = 0
         try:
-            client = self._client or httpx.Client(timeout=self._config.timeout_seconds)
-            try:
+            with (nullcontext(self._client) if self._client is not None
+                  else httpx.Client(timeout=self._config.timeout_seconds)) as client:
                 resp = client.get(url, params=params)
                 self._update_quota_from_headers(resp.headers)
-
-                if resp.status_code == 401:
-                    return ProviderResult(
-                        provider=self.provider_name,
-                        status=ProviderStatus.UNAVAILABLE,
-                        retrieved_at=request.requested_at,
-                        error_category=ProviderErrorCategory.AUTHENTICATION,
-                        retryable=False,
-                    )
+                if resp.status_code in {401, 403}:
+                    raise CatalogProviderError(ProviderErrorCategory.AUTHENTICATION)
                 if resp.status_code == 429:
-                    return ProviderResult(
-                        provider=self.provider_name,
-                        status=ProviderStatus.UNAVAILABLE,
-                        retrieved_at=request.requested_at,
-                        error_category=ProviderErrorCategory.RATE_LIMITED,
-                        retryable=True,
-                    )
-                if resp.status_code >= 500:
-                    return ProviderResult(
-                        provider=self.provider_name,
-                        status=ProviderStatus.UNAVAILABLE,
-                        retrieved_at=request.requested_at,
-                        error_category=ProviderErrorCategory.UNAVAILABLE,
-                        retryable=True,
-                    )
-                resp.raise_for_status()
-                data = resp.json()
-
-            finally:
-                if self._client is None:
-                    client.close()
-
-            # Normalization
-            normalized_facts = self._normalize_live_data(data, request)
-            obs = SourceObservation(
-                observation_id=f"{self.provider_name}:{request.sport}:{request.requested_at}",
-                provider=self.provider_name,
-                observed_at=request.requested_at,
-                confidence=Confidence.CONFIRMED,
-            )
-            return ProviderResult(
-                provider=self.provider_name,
-                status=ProviderStatus.AVAILABLE,
-                retrieved_at=request.requested_at,
-                facts=normalized_facts,
-                observation=obs,
-                quota_units=1,
-            )
-
+                    raise CatalogProviderError(ProviderErrorCategory.RATE_LIMITED, retryable=True)
+                if not resp.is_success:
+                    raise CatalogProviderError(ProviderErrorCategory.UNAVAILABLE, retryable=resp.is_server_error)
+                quota_units = 1
+                try:
+                    data = resp.json()
+                except ValueError as exc:
+                    raise CatalogProviderError(ProviderErrorCategory.INVALID_DATA) from exc
+            facts = self._normalize_live_data(data, request)
+        except CatalogProviderError as exc:
+            category, retryable = exc.category, exc.retryable
         except httpx.TimeoutException:
-            return ProviderResult(
-                provider=self.provider_name,
-                status=ProviderStatus.UNAVAILABLE,
-                retrieved_at=request.requested_at,
-                error_category=ProviderErrorCategory.TIMEOUT,
-                retryable=True,
+            category, retryable = ProviderErrorCategory.TIMEOUT, True
+        except httpx.RequestError:
+            category, retryable = ProviderErrorCategory.UNAVAILABLE, True
+        else:
+            obs = SourceObservation(
+                observation_id=f"{self.provider_name}:{request.sport}:{facts['event_id']}:{request.requested_at}",
+                provider=self.provider_name, observed_at=request.requested_at, confidence=Confidence.CONFIRMED,
             )
-        except Exception as exc:
-            logger.warning("the_odds_api_live_fetch_failed: %s", exc)
             return ProviderResult(
-                provider=self.provider_name,
-                status=ProviderStatus.UNAVAILABLE,
-                retrieved_at=request.requested_at,
-                error_category=ProviderErrorCategory.UNKNOWN,
-                retryable=False,
+                provider=self.provider_name, status=ProviderStatus.AVAILABLE, retrieved_at=request.requested_at,
+                facts=facts, observation=obs, quota_units=quota_units,
             )
+        logger.warning("odds_fetch_unavailable", extra={"error_code": category.value, "retryable": retryable})
+        return ProviderResult(
+            provider=self.provider_name, status=ProviderStatus.UNAVAILABLE, retrieved_at=request.requested_at,
+            error_category=category, retryable=retryable, quota_units=quota_units,
+        )
 
-    def _normalize_live_data(self, data: Any, request: ProviderRequest) -> dict[str, Any]:
-        if isinstance(data, dict):
-            return normalize_odds_api_event(
-                data,
-                request.sport,
-                bookmaker_preference=self._config.default_bookmakers,
-            )
-        if isinstance(data, list):
-            home = request.parameters.get("home_team", "")
-            away = request.parameters.get("away_team", "")
+    def _normalize_live_data(self, data: object, request: ProviderRequest) -> dict[str, Any]:
+        """Select the requested fixture; never substitute another game's odds."""
+        candidates = [data] if isinstance(data, dict) else _records(data)
+        home = request.parameters.get("home_team", "").strip()
+        away = request.parameters.get("away_team", "").strip()
+        event_id = request.event_id or request.parameters.get("event_id")
+        requested_day = request.date or request.parameters.get("date")
+        selected = None
+        for item in candidates:
+            if not all(isinstance(item.get(side), str) and item[side].strip()
+                       for side in ("home_team", "away_team")):
+                raise CatalogProviderError(ProviderErrorCategory.INVALID_DATA)
+            if event_id and item.get("id") != event_id:
+                continue
             if home and away:
-                for item in data:
-                    if isinstance(item, dict) and _match_teams(item, home, away):
-                        return normalize_odds_api_event(
-                            item,
-                            request.sport,
-                            bookmaker_preference=self._config.default_bookmakers,
-                        )
-            # If no match or no home/away specified, return normalized first or empty
-            if data and isinstance(data[0], dict):
-                return normalize_odds_api_event(
-                    data[0],
-                    request.sport,
-                    bookmaker_preference=self._config.default_bookmakers,
-                )
-        return {"sport": request.sport, "player_props": [], "game_lines": {}}
+                if not _match_teams(item, home, away):
+                    continue
+            elif home or away:
+                team = (home or away).casefold()
+                if not any(team in item[side].casefold() for side in ("home_team", "away_team")):
+                    continue
+            if requested_day and _fixture_utc_day(item.get("commence_time")) != requested_day:
+                continue
+            if selected is not None:
+                raise CatalogProviderError(ProviderErrorCategory.UNAVAILABLE)
+            selected = item
+            if not (event_id or home or away or requested_day):
+                break
+        if selected is None:
+            raise CatalogProviderError(ProviderErrorCategory.UNAVAILABLE)
+        facts = normalize_odds_api_event(selected, request.sport, bookmaker_preference=self._config.default_bookmakers)
+        if not facts["game_lines"] and not facts["player_props"]:
+            raise CatalogProviderError(ProviderErrorCategory.UNAVAILABLE)
+        return facts
 
     def _fetch_replay(self, request: ProviderRequest) -> ProviderResult:
         """Deterministic replay for hermetic testing and audits."""

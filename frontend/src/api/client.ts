@@ -3,6 +3,7 @@ import {
   BatchAvailabilityResponse,
   CatalogEventItem,
   CatalogHealthSummary,
+  CatalogLeaguePriority,
   CatalogRefreshJob,
   CatalogSnapshotItem,
   CatalogSportSetting,
@@ -12,6 +13,7 @@ import {
   DiagnosticEventsResponse,
   DiagnosticListResponse,
   DiagnosticOperation,
+  GroundingAuditResult,
   HitRateSummary,
   MatchDiscoveryRequest,
   MatchDiscoveryResponse,
@@ -22,69 +24,100 @@ import {
   SlateListResponse,
   SlateStatus,
 } from "./types";
+import { ApiError } from "./errors";
+import { API_KEY_STORAGE_KEY, API_URL_STORAGE_KEY } from "./connectionSettings";
+import { readStorage } from "../state/safeStorage";
+
+const DEFAULT_TIMEOUT_MS = 30_000;
+/** Discovery, availability checks and audits call slow third-party providers. */
+const LONG_TIMEOUT_MS = 300_000;
 
 const getApiBase = () => {
-  const custom = typeof window !== "undefined" ? localStorage.getItem("COLMILLO_API_URL") : null;
+  const custom = readStorage(API_URL_STORAGE_KEY);
   return custom ? custom.replace(/\/$/, "") : "";
 };
 
 const getApiKey = () =>
-  (typeof window !== "undefined" ? localStorage.getItem("COLMILLO_API_KEY") : null) ||
-  (import.meta.env.VITE_API_KEY as string | undefined) ||
-  "";
+  readStorage(API_KEY_STORAGE_KEY) || (import.meta.env.VITE_API_KEY as string | undefined) || "";
 
-async function request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
-  const headers = new Headers(options.headers || {});
-  headers.set("Content-Type", "application/json");
-  const apiKey = getApiKey();
-  if (apiKey) {
-    headers.set("X-API-Key", apiKey);
+async function toHttpError(response: Response): Promise<ApiError> {
+  let detail = `HTTP ${response.status}: ${response.statusText}`;
+  let retryAfterSeconds: number | undefined;
+  try {
+    const body = await response.json();
+    if (body?.detail) detail = typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail);
+    if (typeof body?.retry_after_seconds === "number") retryAfterSeconds = body.retry_after_seconds;
+  } catch {
+    // Keep the status-based message when the body is empty or not JSON.
   }
-
-  const response = await fetch(`${getApiBase()}${endpoint}`, {
-    ...options,
-    headers,
-  });
-
-  if (!response.ok) {
-    let errorDetail = `HTTP ${response.status}: ${response.statusText}`;
-    try {
-      const json = await response.json();
-      if (json.detail) {
-        errorDetail = typeof json.detail === "string" ? json.detail : JSON.stringify(json.detail);
-      }
-    } catch {
-      // Keep default error text
-    }
-    throw new Error(errorDetail);
+  if (retryAfterSeconds === undefined) {
+    const header = Number.parseInt(response.headers?.get("Retry-After") ?? "", 10);
+    if (Number.isFinite(header)) retryAfterSeconds = header;
   }
-
-  return response.json();
+  if (response.status === 429 && retryAfterSeconds !== undefined) {
+    detail += ` Try again in ${retryAfterSeconds} second${retryAfterSeconds === 1 ? "" : "s"}.`;
+  }
+  return new ApiError(detail, { kind: "http", status: response.status, retryAfterSeconds });
 }
 
-async function requestBlob(endpoint: string): Promise<Blob> {
-  const headers = new Headers();
+async function readJson<T>(response: Response): Promise<T> {
+  if (response.status === 204) return undefined as T;
+  try {
+    return (await response.json()) as T;
+  } catch (cause) {
+    throw new ApiError("The Colmillo API returned an unreadable response.", {
+      kind: "parse",
+      status: response.status,
+      cause,
+    });
+  }
+}
+
+/** Single place that authenticates, bounds waiting time and normalizes every failure into an ApiError. */
+async function send<T>(
+  endpoint: string,
+  init: RequestInit,
+  timeoutMs: number,
+  read: (response: Response) => Promise<T>
+): Promise<T> {
+  const headers = new Headers(init.headers || {});
   const apiKey = getApiKey();
   if (apiKey) {
     headers.set("X-API-Key", apiKey);
   }
 
-  const response = await fetch(`${getApiBase()}${endpoint}`, {
-    headers,
-  });
-
-  if (!response.ok) {
-    let errorDetail = `HTTP ${response.status}: ${response.statusText}`;
-    try {
-      const json = await response.json();
-      if (json.detail) errorDetail = typeof json.detail === "string" ? json.detail : JSON.stringify(json.detail);
-    } catch {
-      // Keep default error text
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(`${getApiBase()}${endpoint}`, { ...init, headers, signal: controller.signal });
+    if (!response.ok) throw await toHttpError(response);
+    return await read(response);
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
+    if (controller.signal.aborted) {
+      throw new ApiError(`The Colmillo API did not respond within ${Math.round(timeoutMs / 1000)} seconds.`, {
+        kind: "timeout",
+        cause: error,
+      });
     }
-    throw new Error(errorDetail);
+    throw new ApiError(
+      "Unable to reach the Colmillo API. Check that the service is running and that the API URL in Settings is correct.",
+      { kind: "network", cause: error }
+    );
+  } finally {
+    clearTimeout(timer);
   }
+}
 
-  return response.blob();
+function request<T>(endpoint: string, options: RequestInit & { timeoutMs?: number } = {}): Promise<T> {
+  const { timeoutMs = DEFAULT_TIMEOUT_MS, ...init } = options;
+  const headers = new Headers(init.headers || {});
+  headers.set("Content-Type", "application/json");
+  return send(endpoint, { ...init, headers }, timeoutMs, readJson<T>);
+}
+
+function requestBlob(endpoint: string): Promise<Blob> {
+  return send(endpoint, {}, LONG_TIMEOUT_MS, (response) => response.blob());
 }
 
 export const api = {
@@ -93,6 +126,7 @@ export const api = {
     request<MatchDiscoveryResponse>("/matches/discover", {
       method: "POST",
       body: JSON.stringify(payload),
+      timeoutMs: LONG_TIMEOUT_MS,
     }),
 
   discardDiscoveryCache: (payload: MatchDiscoveryRequest) =>
@@ -108,37 +142,39 @@ export const api = {
     }),
 
   getPick: (pickId: string) =>
-    request<PickDetail>(`/picks/${pickId}`),
+    request<PickDetail>(`/picks/${encodeURIComponent(pickId)}`),
 
   getPickStatus: (pickId: string) =>
-    request<{ id: string; status: string; error_stage?: string; error_message?: string }>(`/picks/${pickId}/status`),
+    request<{ id: string; status: string; error_stage?: string; error_message?: string }>(`/picks/${encodeURIComponent(pickId)}/status`),
 
   checkAvailability: (pickId: string, platforms: string[] = ["prizepicks"]) =>
-    request<AvailabilityCheckResponse>(`/picks/${pickId}/availability`, {
+    request<AvailabilityCheckResponse>(`/picks/${encodeURIComponent(pickId)}/availability`, {
       method: "POST",
       body: JSON.stringify({ platforms }),
+      timeoutMs: LONG_TIMEOUT_MS,
     }),
 
   checkAvailabilityBatch: (candidates: any[], platforms: string[] = ["prizepicks"]) =>
     request<BatchAvailabilityResponse>("/availability/check-batch", {
       method: "POST",
       body: JSON.stringify({ candidates, platforms }),
+      timeoutMs: LONG_TIMEOUT_MS,
     }),
 
   // --- Screen 2: Pick History & Outcomes Grading ---
   listPicks: (limit: number = 20, offset: number = 0, sport?: string) => {
     let query = `/picks?limit=${limit}&offset=${offset}`;
     if (sport && sport !== "all") {
-      query += `&sport=${sport.toLowerCase()}`;
+      query += `&sport=${encodeURIComponent(sport.toLowerCase())}`;
     }
     return request<{ items: PickSummary[]; limit: number; offset: number }>(query);
   },
 
   getOutcomes: (pickId: string) =>
-    request<{ pick_id: string; items: OutcomeRecord[] }>(`/picks/${pickId}/outcomes`),
+    request<{ pick_id: string; items: OutcomeRecord[] }>(`/picks/${encodeURIComponent(pickId)}/outcomes`),
 
   recordOutcomes: (pickId: string, outcomes: OutcomeRecord[]) =>
-    request<{ pick_id: string; items: OutcomeRecord[] }>(`/picks/${pickId}/outcomes`, {
+    request<{ pick_id: string; items: OutcomeRecord[] }>(`/picks/${encodeURIComponent(pickId)}/outcomes`, {
       method: "POST",
       body: JSON.stringify({ outcomes }),
     }),
@@ -161,31 +197,20 @@ export const api = {
     ),
 
   getSlate: (slateId: string) =>
-    request<SlateDetail>(`/slates/${slateId}`),
+    request<SlateDetail>(`/slates/${encodeURIComponent(slateId)}`),
 
   getSlateStatus: (slateId: string) =>
-    request<SlateStatus>(`/slates/${slateId}/status`),
+    request<SlateStatus>(`/slates/${encodeURIComponent(slateId)}/status`),
 
   resumeSlate: (slateId: string) =>
-    request<{ id: string; status: string; created_at: string; operation_id?: string }>(`/slates/${slateId}/resume`, { method: "POST" }),
+    request<{ id: string; status: string; created_at: string; operation_id?: string }>(`/slates/${encodeURIComponent(slateId)}/resume`, { method: "POST" }),
 
   // --- Screen 4: Grounding Audit ---
   runGroundingAudit: (payload: { num_players: number; num_attempts: number; use_bible_style: boolean }) =>
-    request<{
-      summary: { avg_field_fill_rate: number; avg_source_url_presence: number; avg_critical_null_rate: number };
-      players: Array<{
-        player: string;
-        fill_rate: number;
-        source_urls_presence: number;
-        critical_nulls: number;
-        confidence_score: number;
-        consistency_cv: number;
-      }>;
-      sources: Array<{ domain: string; count: number }>;
-      bible_expected: Array<{ source: string; present: boolean }>;
-    }>("/enrichment/audit", {
+    request<GroundingAuditResult>("/enrichment/audit", {
       method: "POST",
       body: JSON.stringify(payload),
+      timeoutMs: LONG_TIMEOUT_MS,
     }),
 
   // --- Screen 5: Diagnostics & Observability ---
@@ -244,6 +269,20 @@ export const api = {
     request<{ sport: string; enabled: boolean }>(`/catalog/settings/${encodeURIComponent(sport)}`, {
       method: "PUT",
       body: JSON.stringify({ enabled }),
+    }),
+
+  listCatalogLeaguePriorities: () =>
+    request<{ items: CatalogLeaguePriority[] }>("/catalog/league-priorities"),
+
+  updateCatalogLeaguePriority: (sport: string, league: string, priority: number) =>
+    request<CatalogLeaguePriority>("/catalog/league-priorities", {
+      method: "PUT",
+      body: JSON.stringify({ sport, league, priority }),
+    }),
+
+  deleteCatalogLeaguePriority: (sport: string, league: string) =>
+    request<{ deleted: boolean }>(`/catalog/league-priorities/${encodeURIComponent(sport)}/${encodeURIComponent(league)}`, {
+      method: "DELETE",
     }),
 
   refreshCatalog: (date?: string) =>
