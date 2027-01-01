@@ -115,15 +115,19 @@ def run_pipeline_with_payload(
                 )
             llm_latency_ms = max(0, round((perf_counter() - llm_started_at) * 1000))
             scored_payload = dict(scored_payload)
+            # Enrichers that degrade internally (the LangGraph graph) return the
+            # deterministic payload flagged with llm_fallback_used instead of raising.
+            fallback_used = bool((scored_payload.get("trace") or {}).get("llm_fallback_used"))
+            enrichment_status = "failed" if fallback_used else "success"
             scored_payload["trace"] = _set_llm_trace_fields(
                 scored_payload.get("trace"),
                 provider=llm_provider,
                 model=llm_model,
                 latency_ms=llm_latency_ms,
-                status="success",
-                fallback_used=False,
+                status=enrichment_status,
+                fallback_used=fallback_used,
             )
-            steps.append({"name": "llm_enrichment", "status": "success", "duration_ms": llm_latency_ms})
+            steps.append({"name": "llm_enrichment", "status": enrichment_status, "duration_ms": llm_latency_ms})
         except Exception:
             llm_latency_ms = max(0, round((perf_counter() - llm_started_at) * 1000))
             scored_payload = dict(scored_payload)

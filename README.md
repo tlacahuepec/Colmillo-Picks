@@ -68,6 +68,15 @@ Ruff targets Python 3.11 and uses a 100-character formatting policy. CI
 explicitly enforces import and syntax/error rules; existing `E501` debt is
 tracked for a dedicated remediation rather than being hidden by a bulk rewrite.
 
+The React UI has its own checks, which CI also runs:
+
+```bash
+cd frontend
+npm ci
+npm run build   # type-checks with tsc, then bundles with Vite
+npm test        # Vitest + React Testing Library, including the axe accessibility suite
+```
+
 ### Setup
 
 ```bash
@@ -78,7 +87,25 @@ cp .env.example .env
 
 ### Run
 
-Open two terminals from the project root:
+#### Quickstart: One-Command Full Stack (Recommended)
+
+Start both the FastAPI backend (port 8000) and the modern React 19 UI (port 5173) with automated port management and process supervision:
+
+```powershell
+.\run-dev.ps1
+```
+
+Or on Windows CMD:
+```cmd
+run-dev.bat
+```
+
+*(Optional) Launch with the legacy Streamlit UI instead:*
+```powershell
+.\run-dev.ps1 -Streamlit
+```
+
+#### Manual Startup (Two Terminals)
 
 **Terminal 1 — API (port 8000):**
 
@@ -90,23 +117,44 @@ uvicorn services.api.main:app --reload --port 8000
 uvicorn services.api.main:app --reload --port 8000
 ```
 
-**Terminal 2 — UI (port 8501):**
+**Terminal 2 — Modern Web UI (Vite + React 19 + MUI):**
 
 ```bash
-streamlit run services/ui/app.py --server.port 8501
+cd frontend && npm install && npm run dev
 ```
 
+```powershell
+cd frontend; npm run dev
+```
+
+*(Optional) Legacy Streamlit UI:*
 ```powershell
 streamlit run services/ui/app.py --server.port 8501
 ```
 
 Then open:
-- **UI:** http://localhost:8501
+- **Modern UI (Default):** http://localhost:5173
+- **Legacy UI (Deprecated):** http://localhost:8501
 - **API docs (Swagger):** http://localhost:8000/docs
+
+### Frontend accessibility and reliability
+
+The React UI targets WCAG 2.2 AA, and the conventions below are enforced by tests so they do not regress:
+
+- **Structure:** each screen renders one `<h1>` through `PageHeader`; `AppShell` provides the skip link, landmarks and a tab panel linked to the selected tab. Form controls, sliders and selects are labelled, and results and progress are announced through polite live regions (`StatusRegion`).
+- **Icons:** import icons from `src/components/Common/icons.tsx`, which hides them from assistive technology; the UI never relies on an icon alone.
+- **Keyboard and contrast:** the theme provides a visible focus ring for every control. `src/theme/theme.test.ts` fails when a palette change drops text below 4.5:1, and `src/a11y.test.tsx` runs axe-core against every screen (jsdom cannot compute contrast, so contrast is checked numerically in the theme test).
+- **Resilience:** pages load lazily and sit behind error boundaries, so one crashed screen leaves the rest usable and a stale deployment offers a reload. API calls time out, `429` responses say when to retry, and failures surface as a typed `ApiError`. The header reports *API Optimal*, *API Offline* or *API key rejected*, and links to the connection settings dialog, which stores `COLMILLO_API_URL` and `COLMILLO_API_KEY` in the browser's `localStorage`.
 
 ## Project structure
 
 ```
+frontend/                        Modern React 19 + MUI v6 web app (Vite)
+  src/pages/                     6 full-parity screens (Best Today, Generate, History, Audit, Diagnostics, Catalog), lazy-loaded
+  src/components/Common/         Shared accessible building blocks (PageHeader, StatusRegion, ErrorBoundary, SelectableList, icons)
+  src/components/Layout/         App shell (skip link, tabs, API status) and connection settings dialog
+  src/theme/                     Obsidian sports-intelligence dark theme (WCAG AA contrast guarded by tests)
+  src/api/                       Full TypeScript client & schemas (timeouts, typed ApiError, connection settings)
 skills/soccer-prop-picks/
   scripts/
     run_match_pick_pipeline.py   CLI entry point
@@ -120,7 +168,8 @@ skills/soccer-prop-picks/
     llm_odds_provider.py         LLM-based odds resolution
 services/
   api/                           FastAPI REST service (port 8000)
-  ui/                            Streamlit web UI (port 8501)
+  ui/                            Streamlit web UI (legacy, port 8501)
+  catalog/                       High-throughput cross-sport catalog subsystem
   worker/                        Optional background job processor
 templates/
   pick_report.md                 Report output template
@@ -136,10 +185,12 @@ All config is via environment variables. Copy `.env.example` to `.env` and fill 
 | `GEMINI_API_KEY` | **Yes** | — | Gemini LLM (fixture lookup, enrichment, grounding) |
 | `COLMILLO_API_KEY` | For services | — | API authentication (`X-API-Key` header) |
 | `COLMILLO_DB_PATH` | For services | `./colmillo.db` | SQLite database path |
+| `COLMILLO_CATALOG_DB` | No | `data/catalog.db` under the repository root | Catalog used by both HTTP and slate reads; `COLMILLO_CATALOG_DB_PATH` is a fallback when unset. |
 | `COLMILLO_API_URL` | For UI | `http://localhost:8000` | Where UI sends requests |
 | `COLMILLO_UI_ORIGIN` | For API | `http://localhost:8501` | CORS allowlist |
 | `OPENAI_API_KEY` | No | — | Alternative LLM provider |
 | `XAI_API_KEY` | No | — | Grok/xAI LLM provider |
+| `THE_ODDS_API_KEY` | For MLB and NBA prop lines | — | The Odds API key. Without it, MLB and basketball prop lines are unavailable and those runs fail with a missing-prop-lines error; sample odds are never substituted |
 | `COLMILLO_RATE_LIMIT_PER_HOUR` | No | `30` | Per-key request quota |
 
 See `.env.example` for the full list.
@@ -205,18 +256,30 @@ excluded, including when legacy debug flags are set. See the
 
 ## API surface
 
-All routes except `/healthz` require `X-API-Key`. `POST /picks` is async (returns 202, poll for completion).
+Business endpoints require `X-API-Key`; `/admin` routes also require
+`X-Admin-API-Key`. Health, version and API documentation are public.
+`POST /picks` is async (returns 202, poll for completion).
 
 | Method | Path | Purpose |
 |--------|------|---------|
 | GET | `/healthz` | Health check + configured providers |
+| POST | `/matches/discover` | Discover matches; a reusable result is scoped to the date, sports, limit, effective timezones, provider and model. |
+| DELETE | `/matches/discover/cache` | Invalidate that same discovery request using its JSON body; validation is the same as for discovery. |
 | POST | `/picks` | Enqueue a pick run (returns `202 {id, status}`) |
 | GET | `/picks` | Paginated history |
 | GET | `/picks/{id}` | Full payload + report |
 | GET | `/picks/{id}/status` | Lightweight polling |
 | POST | `/picks/{id}/outcomes` | Record outcomes (win/loss/push/void) |
+| GET | `/catalog/events` | Enabled events ordered by start time, then event ID. Supports `sport`, inclusive `start_from`, exclusive `start_to`, `limit` (1–1000, default 100) and `offset`. |
+| GET | `/catalog/settings` | Sport visibility and retained event counts |
+| PUT | `/catalog/settings/{sport}` | Set visibility with `{"enabled": true}` or `{"enabled": false}` without deleting retained events |
 | GET | `/stats/hit-rate` | Aggregate hit rate |
 | GET | `/admin/stats` | Operational stats (requires `X-Admin-API-Key`) |
+
+Catalog event pages apply visibility before pagination. The `catalog` counts in
+the response describe all stored records, not just the visible page. Each new
+snapshot, its event and its source observations commit together; retrying an
+already stored snapshot ID leaves the current event and observations unchanged.
 
 ## Running tests
 

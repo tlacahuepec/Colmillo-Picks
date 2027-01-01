@@ -112,7 +112,7 @@ class BasketballModule:
 
     @property
     def supported_leagues(self) -> set[str]:
-        return {"nba", "euroleague", "ncaab"}
+        return {"nba", "wnba", "olympics", "fiba_world_cup", "fiba_americup", "eurobasket", "fiba_asia_cup", "afrobasket"}
 
     @property
     def supported_markets(self) -> set[str]:

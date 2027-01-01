@@ -11,11 +11,13 @@ from __future__ import annotations
 import json
 import logging
 import os
+import sqlite3
 import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
+from zoneinfo import ZoneInfo
 
 # Make the repo root and soccer-prop-picks scripts importable without packaging.
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -40,13 +42,20 @@ from pipeline_service import (  # noqa: E402
 )
 from pipeline_runner import PipelineRunError  # noqa: E402
 from services.api import db as db_module  # noqa: E402
+from services.api.enrichment_audit import (  # noqa: E402
+    EnrichmentAuditRequest,
+    EnrichmentAuditResponse,
+    execute_enrichment_audit,
+)
 from services.api import jobs as jobs_module  # noqa: E402
 from services.api.logging_config import configure_json_logging  # noqa: E402
 from services.api.middleware import (  # noqa: E402
     APIKeyAuthMiddleware,
     RequestLoggingMiddleware,
 )
+from services.api.scheduled_kickoff import verified_kickoff_utc  # noqa: E402
 from services.api.sentry import init_sentry_if_configured  # noqa: E402
+from services.catalog.refresh import run_fanatics_refresh, start_fanatics_refresh  # noqa: E402
 from services.catalog.storage import CatalogStore  # noqa: E402
 from services.diagnostics import emit, error_info, finish_operation, instrument, operation, public_trace  # noqa: E402
 
@@ -76,6 +85,31 @@ class PicksRequest(BaseModel):
     availability_provider: str | None = Field(
         None, description="prizepicks | mock | none. Defaults to env COLMILLO_AVAILABILITY_PROVIDER."
     )
+
+
+def _catalog_refresh_default_date() -> str:
+    """Use the customer's calendar day, never UTC slicing, for catalog refreshes."""
+    return datetime.now(ZoneInfo(os.getenv("COLMILLO_TIMEZONE", "America/Chicago"))).date().isoformat()
+
+
+class CatalogRefreshRequest(BaseModel):
+    """Request one bounded catalog refresh for a calendar day."""
+
+    date: str = Field(default_factory=_catalog_refresh_default_date, pattern=r"^\d{4}-\d{2}-\d{2}$")
+
+
+class CatalogSportSettingsRequest(BaseModel):
+    """Persistent visibility policy for a discovered catalog sport."""
+
+    enabled: bool
+
+
+class CatalogLeaguePriorityRequest(BaseModel):
+    """One user-controlled league ranking within a sport."""
+
+    sport: str = Field(..., min_length=1)
+    league: str = Field(..., min_length=1)
+    priority: int = Field(..., ge=0, le=100)
 
 
 class StructuredPicksRequest(BaseModel):
@@ -129,6 +163,7 @@ class PickSummary(DiagnosticReference):
     id: str
     created_at: datetime
     match_query: str
+    display_title: str
     competition: str | None = None
     top_n: int
     status: str
@@ -149,6 +184,7 @@ class PickDetailResponse(DiagnosticReference):
     id: str
     created_at: datetime
     match_query: str
+    display_title: str
     competition: str | None = None
     top_n: int
     status: str
@@ -247,10 +283,11 @@ class BatchAvailabilityResponse(BaseModel):
 class MatchDiscoveryRequest(BaseModel):
     date: str = Field(..., description="YYYY-MM-DD date to discover matches for.")
     sports: list[str] = Field(default_factory=lambda: ["soccer"], min_length=1)
-    limit_per_sport: int = Field(5, ge=1, le=5)
+    limit_per_sport: int = Field(5, ge=1, le=10)
     llm_provider: str | None = Field(None, description="gemini | grok | openai")
     llm_model: str | None = None
     timezone: str | None = Field(None, description="IANA timezone for date filtering (e.g., America/Chicago)")
+    force_refresh: bool = Field(False, description="Bypass a still-valid cached discovery result.")
 
 
 class DiscoverySource(BaseModel):
@@ -285,6 +322,9 @@ class MatchDiscoveryResponse(BaseModel):
     generated_at_utc: str
     limit_per_sport: int
     results: dict[str, SportDiscoveryResult]
+    cache_status: str | None = None
+    cache_confidence: str | None = None
+    cache_expires_at: str | None = None
 
 
 class SlateRequest(BaseModel):
@@ -315,6 +355,12 @@ class SlateStatusResponse(DiagnosticReference):
     error_stage: str | None = None
     error_message: str | None = None
     latency_ms: int | None = None
+    progress_stage: str | None = None
+    matches_discovered: int | None = None
+    matches_completed: int | None = None
+    heartbeat_at: datetime | None = None
+    stop_reason: str | None = None
+    resume_count: int = 0
 
 
 class SlateSummary(DiagnosticReference):
@@ -323,6 +369,11 @@ class SlateSummary(DiagnosticReference):
     status: str
     request: dict[str, Any]
     latency_ms: int | None = None
+    progress_stage: str | None = None
+    matches_discovered: int | None = None
+    matches_completed: int | None = None
+    heartbeat_at: datetime | None = None
+    stop_reason: str | None = None
 
 
 class SlateListResponse(BaseModel):
@@ -341,6 +392,7 @@ class SlateMatchRunSummary(BaseModel):
     error_message: str | None = None
     pick_count: int = 0
     latency_ms: int | None = None
+    operation_id: str | None = None
 
 
 class SlateRankedCandidate(BaseModel):
@@ -378,6 +430,12 @@ class SlateDetailResponse(DiagnosticReference):
     total_tokens: int | None = None
     error_stage: str | None = None
     error_message: str | None = None
+    progress_stage: str | None = None
+    matches_discovered: int | None = None
+    matches_completed: int | None = None
+    heartbeat_at: datetime | None = None
+    stop_reason: str | None = None
+    resume_count: int = 0
 
 
 class RunSummary(DiagnosticReference):
@@ -512,6 +570,40 @@ def _build_request_dict(payload: PicksRequest) -> dict[str, Any]:
     }
 
 
+def _display_pick_title(row: db_module.PickRun) -> str:
+    """Return a stable, customer-facing label without rewriting the raw query.
+
+    Older structured runs did not persist ``match_query``. Their submitted
+    teams and date are still available in ``request_json``, so derive a display
+    label at read time while leaving the original request intact.
+    """
+    raw_query = (row.match_query or "").strip()
+    if raw_query:
+        return raw_query
+
+    try:
+        request = json.loads(row.request_json) if row.request_json else {}
+    except (TypeError, json.JSONDecodeError):
+        request = {}
+
+    def text_value(key: str) -> str:
+        value = request.get(key)
+        return value.strip() if isinstance(value, str) else ""
+
+    home_team = text_value("home_team")
+    away_team = text_value("away_team")
+    event_date = text_value("event_date")
+    if home_team and away_team:
+        matchup = f"{home_team} vs {away_team}"
+        return f"{matchup} · {event_date}" if event_date else matchup
+
+    sport = (getattr(row, "sport", None) or text_value("sport") or "Pick").strip()
+    title = f"{sport.title()} run"
+    if event_date:
+        title = f"{title} · {event_date}"
+    return f"{title} · {row.id[:8]}"
+
+
 def _row_to_summary(row: db_module.PickRun) -> PickSummary:
     return PickSummary(
         operation_id=getattr(row, "operation_id", None),
@@ -519,6 +611,7 @@ def _row_to_summary(row: db_module.PickRun) -> PickSummary:
         id=row.id,
         created_at=row.created_at,
         match_query=row.match_query,
+        display_title=_display_pick_title(row),
         competition=row.competition,
         top_n=row.top_n,
         status=row.status,
@@ -534,17 +627,20 @@ def _row_to_summary(row: db_module.PickRun) -> PickSummary:
 def _row_to_detail(row: db_module.PickRun) -> PickDetailResponse:
     import json
     error_details = None
-    if getattr(row, "error_details_json", None):
+    if row.error_details_json:
         try:
             error_details = json.loads(row.error_details_json)
         except Exception:
             error_details = None
+    safe_error_details = public_trace(error_details)
+    safe_trace = public_trace(json.loads(row.trace_json)) if row.trace_json else None
     return PickDetailResponse(
         operation_id=getattr(row, "operation_id", None),
         outcome=getattr(row, "outcome", None),
         id=row.id,
         created_at=row.created_at,
         match_query=row.match_query,
+        display_title=_display_pick_title(row),
         competition=row.competition,
         top_n=row.top_n,
         status=row.status,
@@ -553,14 +649,14 @@ def _row_to_detail(row: db_module.PickRun) -> PickDetailResponse:
         latency_ms=row.latency_ms,
         error_stage=row.error_stage,
         error_message=row.error_message,
-        error_details=public_trace(error_details),
+        error_details=safe_error_details if isinstance(safe_error_details, dict) else None,
         request=json.loads(row.request_json) if row.request_json else {},
         report_markdown=row.report_markdown or "",
         scores=json.loads(row.scores_json) if row.scores_json else [],
-        trace=public_trace(json.loads(row.trace_json)) if row.trace_json else None,
+        trace=safe_trace if isinstance(safe_trace, dict) else None,
         sport=getattr(row, "sport", None),
         league=getattr(row, "league", None),
-        markets=json.loads(row.markets_json) if getattr(row, "markets_json", None) else None,
+        markets=json.loads(row.markets_json) if row.markets_json else None,
     )
 
 
@@ -571,6 +667,45 @@ def _build_run_ledger():
     except Exception as exc:
         emit("ledger.unavailable", stage="save", level="WARNING", **error_info(exc))
         return InMemoryRunLedger()
+
+
+def _league_priorities_by_sport(
+    catalog_store: CatalogStore, sports: list[str]
+) -> dict[str, dict[str, int]]:
+    items = catalog_store.list_league_priorities()
+    return {
+        sport: {item["league"]: item["priority"] for item in items if item["sport"] == sport}
+        for sport in sports
+    }
+
+
+def _discovery_query(
+    payload: MatchDiscoveryRequest,
+    *,
+    catalog_store: CatalogStore | None = None,
+) -> tuple[list[str], str, dict[str, dict[str, int]]]:
+    """Validate reads and invalidations against the same effective discovery inputs."""
+    from match_discovery import (
+        MatchDiscoveryError, nfl_discovery_timezone, resolve_discovery_target, validate_match_discovery_inputs,
+    )
+
+    try:
+        sports = validate_match_discovery_inputs(
+            date_utc=payload.date, sports=payload.sports, limit_per_sport=payload.limit_per_sport,
+        )
+        provider, model = resolve_discovery_target(payload.llm_provider, payload.llm_model)
+    except MatchDiscoveryError as exc:
+        logging.getLogger("colmillo").warning("match_discovery_failed", extra={"stage": "validation"})
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    zones = {sport: nfl_discovery_timezone(payload.timezone) if sport == "nfl" else payload.timezone
+             for sport in sorted(sports)}
+    priorities = _league_priorities_by_sport(catalog_store, sports) if catalog_store is not None else {}
+    key = json.dumps(
+        [payload.date, zones, payload.limit_per_sport, provider, model, priorities],
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+    return sports, "discovery:v3:" + key, priorities
 
 
 def _build_match_discovery_client(payload: MatchDiscoveryRequest):
@@ -596,7 +731,7 @@ def _handle_legacy_picks(body: dict[str, Any], background_tasks: Any) -> PickAcc
             detail="llm_provider is required when use_llm is true.",
         )
 
-    bundle_kwargs = dict(
+    bundle_kwargs: dict[str, Any] = dict(
         use_llm=payload.use_llm,
         llm_provider=payload.llm_provider,
         llm_model=payload.llm_model,
@@ -718,7 +853,7 @@ def _handle_structured_picks(body: dict[str, Any], background_tasks: Any) -> Pic
         llm_provider=payload.llm_provider,
         llm_model=payload.llm_model,
         allow_deterministic_fallback=payload.allow_deterministic_fallback,
-        league=payload.league,
+        league=pick_req.league,
         fixture_provider_name=payload.fixture_provider,
         fixture_llm_provider=payload.fixture_llm_provider,
         fixture_llm_model=payload.fixture_llm_model,
@@ -838,6 +973,7 @@ def _build_trace_for_sport(
                 "provider_statuses": match_inputs.get("provider_statuses", {}),
                 "grounding_sources": match_inputs.get("grounding_sources", []),
                 "provider_errors": match_inputs.get("provider_errors", {}),
+                "recommendation_summary": match_inputs.get("recommendation_summary", {}),
                 "research_evidence": match_inputs.get("research_evidence", {})}
     if sport == "baseball":
         from baseball_trace import MLBTraceRecord, PickTrace, compute_input_hash
@@ -975,9 +1111,15 @@ def _execute_pipeline_job_inner(*, pick_id: str, request_dict: dict[str, Any], b
     latency_ms = max(0, round((time.perf_counter() - started) * 1000))
     if request_dict.get("_sport_module_path") and "scores" in result:
         result["scores"] = _filter_zero_line_scores(result["scores"])
+    sport = str(request_dict.get("sport") or "basketball") if request_dict.get("_sport_module_path") else "soccer"
+    scheduled_kickoff_utc = verified_kickoff_utc(sport=sport, match_inputs=result.get("match_inputs") or {})
+    if scheduled_kickoff_utc is None:
+        emit("grading.kickoff_unverified", sport=sport)
 
     try:
-        db_module.mark_pick_success(pick_id=pick_id, result=result, latency_ms=latency_ms)
+        db_module.mark_pick_success(
+            pick_id=pick_id, result=result, latency_ms=latency_ms, scheduled_kickoff_utc=scheduled_kickoff_utc
+        )
     except Exception as exc:
         _logger = logging.getLogger("colmillo")
         _logger.error("mark_pick_success_failed", extra={"pick_id": pick_id, "error": str(exc)})
@@ -1040,6 +1182,41 @@ def _run_next_queued_slate_job() -> None:
         diagnostic.finish(getattr(row, "outcome", None) or "failed")
 
 
+def _serialize_slate_candidates(candidates):
+    return [
+        {
+            "rank": idx + 1, "sport": candidate.sport, "player": candidate.player,
+            "subject_type": candidate.subject_type, "subject_name": candidate.subject_name,
+            "selection": candidate.selection, "offer": candidate.offer, "market": candidate.market,
+            "line": candidate.line, "direction": candidate.direction, "confidence": candidate.confidence,
+            "normalized_score": candidate.normalized_score, "risk_flags": list(candidate.risk_flags),
+            "availability_status": candidate.availability_status, "source_match": candidate.source_match,
+            "source_pick": dict(candidate.source_pick) if candidate.source_pick else {},
+        }
+        for idx, candidate in enumerate(candidates)
+    ]
+
+
+def _restore_slate_candidates(records):
+    from slate_ranking import SlateCandidate
+    restored = []
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        try:
+            restored.append(SlateCandidate(
+                sport=record["sport"], source_match=record.get("source_match") or {}, player=record["player"],
+                market=record["market"], line=record.get("line"), direction=record["direction"],
+                confidence=record["confidence"], raw_score=None, normalized_score=float(record["normalized_score"]),
+                risk_flags=tuple(record.get("risk_flags") or ()), availability_status=record.get("availability_status", "unknown"),
+                source_pick=record.get("source_pick") or {}, subject_type=record.get("subject_type", "player"),
+                subject_name=record.get("subject_name", ""), selection=record.get("selection", ""), offer=record.get("offer"),
+            ))
+        except (KeyError, TypeError, ValueError):
+            continue
+    return restored
+
+
 def _execute_slate_record(slate_id, request_dict, job_id):
 
     from services.api.slate_orchestration import (
@@ -1048,29 +1225,36 @@ def _execute_slate_record(slate_id, request_dict, job_id):
 
     try:
         deps = _build_slate_deps(request_dict)
-        result = execute_slate_job(request_dict=request_dict, deps=deps)
-
-        candidates_dicts = [
-            {
-                "rank": idx + 1,
-                "sport": c.sport,
-                "player": c.player,
-                "subject_type": c.subject_type,
-                "subject_name": c.subject_name,
-                "selection": c.selection,
-                "offer": c.offer,
-                "market": c.market,
-                "line": c.line,
-                "direction": c.direction,
-                "confidence": c.confidence,
-                "normalized_score": c.normalized_score,
-                "risk_flags": list(c.risk_flags),
-                "availability_status": c.availability_status,
-                "source_match": c.source_match,
-                "source_pick": dict(c.source_pick) if c.source_pick else {},
+        existing_row = db_module.get_slate_run(slate_id)
+        resume_kwargs = {}
+        if request_dict.get("_resume") and existing_row is not None:
+            resume_kwargs = {
+                "discovery_override": json.loads(existing_row.discovered_matches_json or "[]"),
+                "existing_match_runs": json.loads(existing_row.match_runs_json or "[]"),
+                "existing_candidates": _restore_slate_candidates(json.loads(existing_row.candidates_json or "[]")),
             }
-            for idx, c in enumerate(result.candidates)
-        ]
+        def checkpoint(stage_name, discovered_matches, candidates, match_runs, discovery_latency_ms):
+            db_module.checkpoint_slate_run(
+                slate_id=slate_id, stage=stage_name, discovered_matches=discovered_matches,
+                candidates=_serialize_slate_candidates(candidates), match_runs=match_runs,
+                discovery_latency_ms=discovery_latency_ms,
+            )
+            jobs_module.heartbeat_slate_job(job_id)
+
+        result = execute_slate_job(request_dict=request_dict, deps=deps, on_checkpoint=checkpoint, **resume_kwargs)
+        candidates_dicts = _serialize_slate_candidates(result.candidates)
+
+        if result.interrupted:
+            db_module.mark_slate_interrupted(
+                slate_id=slate_id, reason=result.stop_reason or "budget_exhausted",
+                message="Slate execution reached its configured time budget. Resume to run remaining matches.",
+                latency_ms=result.latency_ms, candidates=candidates_dicts, match_runs=result.match_runs,
+                discovered_matches=result.discovered_matches or [], discovery_latency_ms=result.discovery_latency_ms,
+                prompt_tokens=result.prompt_tokens, completion_tokens=result.completion_tokens,
+                total_tokens=result.total_tokens,
+            )
+            jobs_module.mark_slate_job_failed(job_id, "Slate interrupted; customer resume required")
+            return
 
         if not result.candidates and (getattr(result, "discovery_failures", 0) or any(m.get("status") in {"failed", "pending_data"} for m in result.match_runs)):
             db_module.mark_slate_failed(
@@ -1078,6 +1262,14 @@ def _execute_slate_record(slate_id, request_dict, job_id):
                 stage="aggregation",
                 message=f"No viable candidates produced from {result.matches_attempted} attempted matches",
                 latency_ms=result.latency_ms,
+                candidates=candidates_dicts,
+                match_runs=result.match_runs,
+                discovery_latency_ms=result.discovery_latency_ms,
+                matches_attempted=result.matches_attempted,
+                matches_succeeded=result.matches_succeeded,
+                prompt_tokens=result.prompt_tokens,
+                completion_tokens=result.completion_tokens,
+                total_tokens=result.total_tokens,
             )
         else:
             db_module.mark_slate_success(
@@ -1109,52 +1301,72 @@ def _execute_slate_record(slate_id, request_dict, job_id):
         jobs_module.mark_slate_job_failed(job_id, str(exc)[:500])
 
 
+def _open_catalog_store() -> CatalogStore:
+    """Open the same persistent catalog for HTTP requests and slate workers."""
+    path = os.getenv("COLMILLO_CATALOG_DB") or os.getenv("COLMILLO_CATALOG_DB_PATH")
+    return CatalogStore(path or _REPO_ROOT / "data" / "catalog.db")
+
+
 def _build_slate_deps(request_dict: dict[str, Any]):
     from match_discovery import MatchDiscoveryClient
     from services.api.slate_orchestration import SlateOrchestrationDeps
+    from services.catalog.read_service import CatalogFirstReader
+    from services.catalog.rollout import CatalogReadMode, resolve_read_mode
     from sport_module import get_sport_module
 
+    max_output_tokens = 16000 if "nfl" in request_dict.get("sports", ["nfl"]) else 8192
     discovery_client = MatchDiscoveryClient.from_env(
         provider=request_dict.get("llm_provider"),
         model=request_dict.get("llm_model"),
-        **({"max_output_tokens": 16000} if "nfl" in request_dict.get("sports", ["nfl"]) else {}),
+        max_output_tokens=max_output_tokens,
     )
+    priority_store = _open_catalog_store()
 
     def discover(*, date_utc: str, sports: list[str], limit_per_sport: int, timezone: str | None = None) -> dict[str, Any]:
+        priorities = {
+            sport: {item["league"]: item["priority"] for item in priority_store.list_league_priorities() if item["sport"] == sport}
+            for sport in sports
+        }
         return discovery_client.discover_matches(
-            date_utc=date_utc, sports=sports, limit_per_sport=limit_per_sport, timezone=timezone
+            date_utc=date_utc, sports=sports, limit_per_sport=limit_per_sport, timezone=timezone,
+            league_priorities=priorities,
         )
 
     def run_pipeline(
         *, sport: str, home_team: str, away_team: str, event_date: str, markets: tuple[str, ...]
     ) -> list[dict[str, Any]]:
-        with operation("slate_match", sport=sport, home_team=home_team, away_team=away_team, event_date=event_date) as diagnostic:
-            try:
-                scores = run_match(sport=sport, home_team=home_team, away_team=away_team, event_date=event_date, markets=markets)
-            except Exception as exc:
-                from nfl_module import NflNoPicks
-                if isinstance(exc, NflNoPicks):
-                    diagnostic.finish("no_picks")
-                raise
-            diagnostic.finish("success" if scores else "no_picks", pick_count=len(scores))
-            return scores
+        return run_match(
+            sport=sport, home_team=home_team, away_team=away_team,
+            event_date=event_date, markets=markets,
+        )
+
+    def match_operation(*, sport: str, home_team: str, away_team: str, event_date: str):
+        return operation(
+            "slate_match", sport=sport, home_team=home_team, away_team=away_team,
+            event_date=event_date, parent_operation_id=request_dict.get("operation_id"),
+        )
 
     def run_match(*, sport, home_team, away_team, event_date, markets):
-        module = get_sport_module(sport)
         if sport == "nfl":
             from nfl_collection import NflCollector
             from nfl_domain import NFL_PLAYER_MARKETS, NFL_GAME_MARKETS
             from nfl_module import NflModule
-            module = NflModule(collector=NflCollector(discovery_client.client, timezone_name=request_dict.get("timezone")))
+            nfl_module = NflModule(collector=NflCollector(discovery_client.client, timezone_name=request_dict.get("timezone")))
             group = request_dict.get("nfl_market_group", "all")
             markets = NFL_PLAYER_MARKETS if group == "player_props" else NFL_GAME_MARKETS if group == "game_bets" else markets
-        match_inputs = module.collect_inputs(
-            home_team=home_team, away_team=away_team, match_date=event_date
-        )
+            match_inputs = nfl_module.collect_inputs(
+                home_team=home_team, away_team=away_team, match_date=event_date, markets=markets
+            )
+            module = nfl_module
+        else:
+            module = get_sport_module(sport)
+            match_inputs = module.collect_inputs(
+                home_team=home_team, away_team=away_team, match_date=event_date
+            )
         scores = module.score(match_inputs, markets=markets)
         if sport == "nfl" and not scores:
             from nfl_module import NflNoPicks
-            raise NflNoPicks("; ".join(e["reason"] for e in match_inputs.get("exclusions", [])))
+            raise NflNoPicks((match_inputs.get("recommendation_summary") or {}).get("message") or "No verified NFL picks qualified.")
         return scores
 
     def get_token_usage() -> tuple[int, int, int]:
@@ -1164,10 +1376,26 @@ def _build_slate_deps(request_dict: dict[str, Any]):
             return (cumulative.prompt_tokens, cumulative.completion_tokens, cumulative.total_tokens)
         return (0, 0, 0)
 
+    catalog_read_fn = None
+    if resolve_read_mode(os.getenv("COLMILLO_CATALOG_READ_MODE")) != CatalogReadMode.LIVE:
+        try:
+            catalog_store = _open_catalog_store()
+        except (OSError, sqlite3.Error) as exc:
+            logging.getLogger("colmillo").warning(
+                "slate_catalog_unavailable", extra={"exception_type": type(exc).__name__},
+            )
+        else:
+            reader = CatalogFirstReader(
+                lookup=lambda s, h, a, d: catalog_store.find_snapshot(sport=s, home_team=h, away_team=a, event_date=d),
+            )
+            catalog_read_fn = reader.read
+
     return SlateOrchestrationDeps(
         discover_matches=discover,
         run_match_pipeline=run_pipeline,
         get_token_usage=get_token_usage,
+        read_catalog=catalog_read_fn,
+        match_operation=match_operation,
     )
 
 
@@ -1193,6 +1421,12 @@ def _slate_row_to_detail(row: Any) -> SlateDetailResponse:
         total_tokens=getattr(row, "total_tokens", None),
         error_stage=row.error_stage,
         error_message=row.error_message,
+        progress_stage=getattr(row, "progress_stage", None),
+        matches_discovered=getattr(row, "matches_discovered", None),
+        matches_completed=getattr(row, "matches_completed", None),
+        heartbeat_at=getattr(row, "heartbeat_at", None),
+        stop_reason=getattr(row, "stop_reason", None),
+        resume_count=getattr(row, "resume_count", 0) or 0,
     )
 
 
@@ -1219,13 +1453,13 @@ def create_app() -> FastAPI:
         app.add_middleware(
             CORSMiddleware,
             allow_origins=cors_origins,
-            allow_methods=["GET", "POST", "OPTIONS"],
+            allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
             allow_headers=["Content-Type", "X-API-Key", "X-Admin-API-Key", "X-Request-Id"],
             allow_credentials=False,
         )
 
     db_module.init_db()
-    catalog_store = CatalogStore(os.getenv("COLMILLO_CATALOG_DB", str(_REPO_ROOT / "data" / "catalog.db")))
+    catalog_store = _open_catalog_store()
 
     @app.get("/catalog/events")
     def catalog_events(
@@ -1243,6 +1477,70 @@ def create_app() -> FastAPI:
     def catalog_health() -> dict[str, Any]:
         return catalog_store.health(operational=True)
 
+    @app.get("/catalog/settings")
+    def catalog_settings() -> dict[str, Any]:
+        return {"items": catalog_store.list_sport_settings()}
+
+    @app.put("/catalog/settings/{sport}")
+    def update_catalog_settings(
+        sport: str, payload: CatalogSportSettingsRequest
+    ) -> dict[str, Any]:
+        try:
+            return catalog_store.set_sport_enabled(sport, enabled=payload.enabled)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/catalog/league-priorities")
+    def catalog_league_priorities() -> dict[str, Any]:
+        return {"items": catalog_store.list_league_priorities()}
+
+    @app.put("/catalog/league-priorities")
+    def update_catalog_league_priority(payload: CatalogLeaguePriorityRequest) -> dict[str, Any]:
+        try:
+            return catalog_store.set_league_priority(
+                payload.sport, payload.league, priority=payload.priority
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.delete("/catalog/league-priorities/{sport}/{league}")
+    def delete_catalog_league_priority(sport: str, league: str) -> dict[str, bool]:
+        try:
+            return {"deleted": catalog_store.delete_league_priority(sport, league)}
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/catalog/refresh", status_code=202)
+    def refresh_catalog(
+        payload: CatalogRefreshRequest, background_tasks: BackgroundTasks
+    ) -> dict[str, str]:
+        try:
+            datetime.strptime(payload.date, "%Y-%m-%d")
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=422, detail="date must be a valid YYYY-MM-DD value."
+            ) from exc
+        job_id = start_fanatics_refresh(catalog_store, run_date=payload.date)
+        if job_id is None:
+            raise HTTPException(status_code=409, detail="A catalog refresh is already running.")
+        background_tasks.add_task(
+            run_fanatics_refresh, catalog_store, job_id=job_id, run_date=payload.date
+        )
+        return {"job_id": job_id}
+
+    @app.get("/catalog/jobs/{job_id}")
+    def catalog_job(job_id: str) -> dict[str, Any]:
+        job = catalog_store.get_job(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Catalog refresh job not found.")
+        summary = job.get("summary")
+        if isinstance(summary, str):
+            try:
+                job["summary"] = json.loads(summary)
+            except json.JSONDecodeError:
+                pass
+        return job
+
     @app.get("/catalog/events/{event_id}/snapshot")
     def catalog_snapshot(event_id: str) -> dict[str, Any]:
         snapshot = catalog_store.get_latest_snapshot(event_id)
@@ -1256,6 +1554,10 @@ def create_app() -> FastAPI:
         if archive is None:
             raise HTTPException(status_code=404, detail="Catalog archive not found.")
         return archive
+
+    @app.post("/enrichment/audit", response_model=EnrichmentAuditResponse)
+    def enrichment_audit(payload: EnrichmentAuditRequest) -> EnrichmentAuditResponse:
+        return execute_enrichment_audit(payload)
 
     from services.api.diagnostics_routes import admin_router, router as diagnostics_router
     app.include_router(diagnostics_router)
@@ -1292,12 +1594,9 @@ def create_app() -> FastAPI:
     @instrument("discovery")
     def discover_matches(payload: MatchDiscoveryRequest) -> MatchDiscoveryResponse:
         import time as _time
+        from datetime import datetime, timedelta, timezone as _dt_tz
 
-        from match_discovery import (
-            MatchDiscoveryError,
-            MatchDiscoveryValidationError,
-            validate_match_discovery_inputs,
-        )
+        from match_discovery import MatchDiscoveryError
 
         logger.info(
             "match_discovery_started",
@@ -1305,26 +1604,25 @@ def create_app() -> FastAPI:
         )
         t0 = _time.perf_counter()
 
+        sports, cache_key, priorities = _discovery_query(payload, catalog_store=catalog_store)
+        now_iso = datetime.now(_dt_tz.utc).isoformat()
+        if not payload.force_refresh:
+            cached = catalog_store.get_discovery_cache(cache_key, now=now_iso)
+            if cached is not None:
+                return MatchDiscoveryResponse(**cached)
+
         try:
-            sports = validate_match_discovery_inputs(
-                date_utc=payload.date,
-                sports=payload.sports,
-                limit_per_sport=payload.limit_per_sport,
-            )
             client = _build_match_discovery_client(payload)
-            result = client.discover_matches(
-                date_utc=payload.date,
-                sports=sports,
-                limit_per_sport=payload.limit_per_sport,
-                timezone=payload.timezone,
-            )
-        except MatchDiscoveryValidationError as exc:
-            latency_ms = int((_time.perf_counter() - t0) * 1000)
-            logger.warning(
-                "match_discovery_failed",
-                extra={"error": "; ".join(exc.errors), "latency_ms": latency_ms},
-            )
-            raise HTTPException(status_code=400, detail="; ".join(exc.errors)) from exc
+            import inspect
+            kwargs = {
+                "date_utc": payload.date, "sports": sports,
+                "limit_per_sport": payload.limit_per_sport, "timezone": payload.timezone,
+            }
+            # Supports a rolling API/worker deploy where an older discovery
+            # implementation has not yet learned the optional ranking input.
+            if "league_priorities" in inspect.signature(client.discover_matches).parameters:
+                kwargs["league_priorities"] = priorities
+            result = client.discover_matches(**kwargs)
         except MatchDiscoveryError as exc:
             latency_ms = int((_time.perf_counter() - t0) * 1000)
             logger.warning(
@@ -1339,6 +1637,10 @@ def create_app() -> FastAPI:
             for sport_result in result.get("results", {}).values()
         )
         failures = sum(bool(v.get("error")) for v in result.get("results", {}).values())
+        unavailable = sum(
+            isinstance(v, dict) and (v.get("data_quality") or {}).get("status") == "unavailable"
+            for v in result.get("results", {}).values()
+        )
         finish_operation("partial" if failures and total_matches else "failed" if failures else "success" if total_matches else "no_picks",
                          count=total_matches, failed_count=failures)
         logger.info(
@@ -1351,13 +1653,40 @@ def create_app() -> FastAPI:
             },
         )
 
-        return MatchDiscoveryResponse(**result)
+        result_copy = dict(result)
+        # A provider error is a transient observation, never a four-hour success.
+        # Return healthy sports immediately, but allow the next request to recover the
+        # failed sport rather than replaying an error from cache.
+        if failures or unavailable:
+            result_copy["cache_status"] = "uncached"
+            result_copy["cache_confidence"] = "partial"
+            result_copy["cache_expires_at"] = None
+            return MatchDiscoveryResponse(**result_copy)
+
+        cache_ttl = timedelta(hours=4) if total_matches else timedelta(minutes=15)
+        confidence = "high" if total_matches else "medium"
+        expires_iso = (datetime.now(_dt_tz.utc) + cache_ttl).isoformat()
+        catalog_store.save_discovery_cache(
+            cache_key=cache_key,
+            response=result,
+            confidence=confidence,
+            created_at=now_iso,
+            expires_at=expires_iso,
+        )
+        result_copy["cache_status"] = "refreshed"
+        result_copy["cache_confidence"] = confidence
+        result_copy["cache_expires_at"] = expires_iso
+        return MatchDiscoveryResponse(**result_copy)
+
+    @app.delete("/matches/discover/cache")
+    def clear_match_discovery_cache(payload: MatchDiscoveryRequest) -> dict[str, bool]:
+        _, key, _ = _discovery_query(payload, catalog_store=catalog_store)
+        discarded = catalog_store.clear_discovery_cache(key)
+        return {"discarded": discarded}
 
     # ---- Picks (async) ---------------------------------------------------- #
     @app.post("/picks", response_model=PickAcceptedResponse, status_code=202)
-    async def picks(request: Request, background_tasks: BackgroundTasks) -> PickAcceptedResponse:
-        body = await request.json()
-
+    def picks(body: dict[str, Any], background_tasks: BackgroundTasks) -> PickAcceptedResponse:
         if "sport" in body:
             return _handle_structured_picks(body, background_tasks)
         return _handle_legacy_picks(body, background_tasks)
@@ -1387,11 +1716,12 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=404, detail="Pick not found.")
         import json
         error_details = None
-        if getattr(row, "error_details_json", None):
+        if row.error_details_json:
             try:
                 error_details = json.loads(row.error_details_json)
             except Exception:
                 error_details = None
+        safe_error_details = public_trace(error_details)
         return PickStatusResponse(
             operation_id=getattr(row, "operation_id", None),
             outcome=getattr(row, "outcome", None),
@@ -1400,7 +1730,7 @@ def create_app() -> FastAPI:
             error_stage=row.error_stage,
             error_message=row.error_message,
             latency_ms=row.latency_ms,
-            error_details=public_trace(error_details),
+            error_details=safe_error_details if isinstance(safe_error_details, dict) else None,
         )
 
     # ---- Outcomes (Story 9) ---------------------------------------------- #
@@ -1605,6 +1935,11 @@ def create_app() -> FastAPI:
                 status=row.status,
                 request=json.loads(row.request_json) if row.request_json else {},
                 latency_ms=row.latency_ms,
+                progress_stage=getattr(row, "progress_stage", None),
+                matches_discovered=getattr(row, "matches_discovered", None),
+                matches_completed=getattr(row, "matches_completed", None),
+                heartbeat_at=getattr(row, "heartbeat_at", None),
+                stop_reason=getattr(row, "stop_reason", None),
             )
             for row in rows
         ]
@@ -1654,7 +1989,26 @@ def create_app() -> FastAPI:
             error_stage=row.error_stage,
             error_message=row.error_message,
             latency_ms=row.latency_ms,
+            progress_stage=getattr(row, "progress_stage", None),
+            matches_discovered=getattr(row, "matches_discovered", None),
+            matches_completed=getattr(row, "matches_completed", None),
+            heartbeat_at=getattr(row, "heartbeat_at", None),
+            stop_reason=getattr(row, "stop_reason", None),
+            resume_count=getattr(row, "resume_count", 0) or 0,
         )
+
+    @app.post("/slates/{slate_id}/resume", response_model=SlateAcceptedResponse, status_code=202)
+    def resume_slate(slate_id: str, background_tasks: BackgroundTasks) -> SlateAcceptedResponse:
+        request_dict = db_module.prepare_slate_resume(slate_id=slate_id)
+        if request_dict is None:
+            raise HTTPException(status_code=409, detail="Only interrupted slates can be resumed.")
+        row = db_module.get_slate_run(slate_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="Slate not found.")
+        jobs_module.enqueue_slate_run(slate_id=slate_id, request_dict=request_dict)
+        if os.getenv("COLMILLO_WORKER_MODE", "").lower() != "external":
+            background_tasks.add_task(_run_next_queued_slate_job)
+        return SlateAcceptedResponse(id=row.id, status="queued", created_at=row.created_at, operation_id=row.operation_id)
 
     return app
 

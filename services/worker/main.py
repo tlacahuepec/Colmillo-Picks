@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from services.api import db, jobs
-from services.api.main import _execute_pipeline_job
+from services.api.main import _display_pick_title, _execute_pipeline_job, _execute_slate_record
 from services.diagnostics import emit, error_info, operation, stage
 
 RESOLUTION_DELAY_HOURS = 3
@@ -18,7 +18,7 @@ def _attempt_resolution(pick: db.PickRun) -> None:
     if getattr(pick, "sport", None) == "nfl":
         return
     from llm_post_match_stats import LLMPostMatchStatsProvider
-    from outcome_resolver import OutcomeResolver
+    from outcome_resolver import OutcomeResolver, build_match_description
 
     scores: list[dict[str, Any]] = json.loads(pick.scores_json) if pick.scores_json else []
     if not scores:
@@ -35,16 +35,25 @@ def _attempt_resolution(pick: db.PickRun) -> None:
         for idx, entry in enumerate(scores)
     ]
 
-    from llm.client import get_llm_client
+    from match_discovery import MatchDiscoveryClient
 
-    llm_client = get_llm_client()
-    stats_provider = LLMPostMatchStatsProvider(llm_client=llm_client)
+    discovery_client = MatchDiscoveryClient.from_env()
+    stats_provider = LLMPostMatchStatsProvider(llm_client=discovery_client.client)
 
     def record_fn(pick_id: str, outcomes: list[dict[str, Any]]) -> None:
         db.record_outcomes(pick_id=pick_id, outcomes=outcomes)
 
     resolver = OutcomeResolver(stats_provider=stats_provider, outcome_recorder=record_fn)
-    resolver.resolve(pick_id=pick.id, picks=picks_for_resolver)
+    resolver.resolve(
+        pick_id=pick.id,
+        picks=picks_for_resolver,
+        match_description=build_match_description(
+            title=_display_pick_title(pick),
+            sport=getattr(pick, "sport", None),
+            competition=pick.competition or getattr(pick, "league", None),
+            kickoff_utc=pick.scheduled_kickoff_utc,
+        ),
+    )
 
 
 def run_resolution_cycle() -> int:
@@ -75,6 +84,15 @@ def run_worker_loop(poll_seconds: float = 0.5) -> None:
     while True:
         item = jobs.dequeue_pick_run()
         if item is None:
+            slate_item = jobs.dequeue_slate_run()
+            if slate_item is not None:
+                slate_id, request_dict, job_id = slate_item
+                with operation("slate", service="worker", operation_id=request_dict.get("operation_id") or slate_id,
+                               slate_id=slate_id, job_id=job_id) as handle:
+                    _execute_slate_record(slate_id, request_dict, job_id)
+                    row = db.get_slate_run(slate_id)
+                    handle.finish(getattr(row, "outcome", None) or "failed")
+                continue
             cycle_count += 1
             if cycle_count >= RESOLUTION_CHECK_INTERVAL_CYCLES:
                 cycle_count = 0

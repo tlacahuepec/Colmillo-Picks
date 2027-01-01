@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from typing import Any
 
 import pytest
@@ -168,6 +169,40 @@ class TestPartialPipelineFailure:
         assert failed_runs[0]["error_message"] is not None
 
 
+class TestMatchDiagnosticIdentity:
+    def test_every_attempt_records_its_child_operation_id_and_outcome(self) -> None:
+        deps = _make_deps(
+            discovery_response=_discovery_response(["soccer"], matches_per_sport=2),
+            pipeline_error_teams={"Barcelona"},
+        )
+        finished: list[tuple[str, str]] = []
+
+        @contextmanager
+        def match_operation(*, sport, home_team, away_team, event_date):
+            operation_id = f"op-{home_team.lower()}"
+
+            class Diagnostic:
+                id = operation_id
+
+                def finish(self, outcome, **_metadata):
+                    finished.append((self.id, outcome))
+
+            yield Diagnostic()
+
+        deps = SlateOrchestrationDeps(
+            discover_matches=deps.discover_matches,
+            run_match_pipeline=deps.run_match_pipeline,
+            match_operation=match_operation,
+        )
+        result = execute_slate_job(
+            request_dict={"date": "2026-06-01", "sports": ["soccer"], "max_matches_per_sport": 2, "top_n": 5},
+            deps=deps,
+        )
+
+        assert [run["operation_id"] for run in result.match_runs] == ["op-arsenal", "op-barcelona"]
+        assert finished == [("op-arsenal", "success"), ("op-barcelona", "failed")]
+
+
 class TestAllPipelineFailures:
     def test_returns_empty_candidates(self) -> None:
         deps = _make_deps(
@@ -204,6 +239,40 @@ class TestTimingCaptured:
         assert result.latency_ms >= 0
         assert result.discovery_latency_ms is not None
         assert result.discovery_latency_ms >= 0
+
+
+class TestCheckpointedResume:
+    def test_budget_interrupts_after_a_checkpoint_and_resume_skips_completed_match(self) -> None:
+        deps = _make_deps(discovery_response=_discovery_response(["soccer"], matches_per_sport=2))
+        request = {
+            "date": "2026-06-01", "sports": ["soccer"], "max_matches_per_sport": 2, "top_n": 5,
+        }
+        checkpoints: list[tuple[int, int]] = []
+
+        interrupted = execute_slate_job(
+            request_dict=request,
+            deps=deps,
+            per_match_budget_seconds=-1,
+            on_checkpoint=lambda _stage, matches, _candidates, runs, _latency: checkpoints.append((len(matches), len(runs))),
+        )
+
+        assert interrupted.interrupted is True
+        assert interrupted.stop_reason == "budget_exhausted"
+        assert len(interrupted.match_runs) == 1
+        assert checkpoints[-1] == (2, 1)
+
+        resumed = execute_slate_job(
+            request_dict=request,
+            deps=deps,
+            discovery_override=interrupted.discovered_matches,
+            existing_match_runs=interrupted.match_runs,
+            existing_candidates=interrupted.candidates,
+        )
+
+        assert resumed.interrupted is False
+        assert len(resumed.match_runs) == 2
+        assert resumed.matches_attempted == 2
+        assert resumed.matches_succeeded == 2
 
 
 class TestDiscoveryFailure:
@@ -267,5 +336,81 @@ class TestTimezonePassthrough:
             "top_n": 5,
         }
         execute_slate_job(request_dict=request, deps=deps)
-
         assert captured["timezone"] is None
+
+
+class TestSlateOrchestrationCatalogRollout:
+    def test_catalog_telemetry_recorded_when_read_catalog_provided(self) -> None:
+        from services.catalog.read_service import CatalogReadResult
+
+        def dummy_read_catalog(*, sport, home_team, away_team, event_date, now, requested_resources=()):
+            return CatalogReadResult(
+                snapshot=None,
+                decisions=(),
+                refresh_resources=("odds",),
+                source="catalog_stale",
+            )
+
+        deps = SlateOrchestrationDeps(
+            discover_matches=lambda **kwargs: _discovery_response(["soccer"], matches_per_sport=1),
+            run_match_pipeline=lambda **kwargs: _pipeline_result("soccer", "Star", 0.8),
+            read_catalog=dummy_read_catalog,
+        )
+        request = {
+            "date": "2026-06-01",
+            "sports": ["soccer"],
+            "max_matches_per_sport": 1,
+            "top_n": 5,
+        }
+        result = execute_slate_job(request_dict=request, deps=deps)
+
+        assert len(result.match_runs) == 1
+        run = result.match_runs[0]
+        assert run["catalog_source"] == "catalog_stale"
+        assert run["catalog_refresh_resources"] == ["odds"]
+        assert len(result.candidates) == 1
+        assert result.candidates[0].source_match.get("catalog_source") == "catalog_stale"
+
+    def test_catalog_bypassed_when_read_catalog_is_none(self) -> None:
+        deps = SlateOrchestrationDeps(
+            discover_matches=lambda **kwargs: _discovery_response(["soccer"], matches_per_sport=1),
+            run_match_pipeline=lambda **kwargs: _pipeline_result("soccer", "Star", 0.8),
+            read_catalog=None,
+        )
+        request = {
+            "date": "2026-06-01",
+            "sports": ["soccer"],
+            "max_matches_per_sport": 1,
+            "top_n": 5,
+        }
+        result = execute_slate_job(request_dict=request, deps=deps)
+
+        assert len(result.match_runs) == 1
+        run = result.match_runs[0]
+        assert run["catalog_source"] is None
+        assert run["catalog_refresh_resources"] == []
+
+    def test_build_slate_deps_rollout_modes(self, monkeypatch, tmp_path) -> None:
+        from services.api.main import _build_slate_deps
+
+        # Provide dummy Gemini API key so MatchDiscoveryClient can initialize in CI environments
+        monkeypatch.setenv("GEMINI_API_KEY", "test-key-for-ci")
+
+        # Point catalog DB to temp file
+        monkeypatch.setenv("COLMILLO_CATALOG_DB_PATH", str(tmp_path / "catalog.db"))
+
+        # 1. Default (shadow mode) -> read_catalog should be callable
+        monkeypatch.delenv("COLMILLO_CATALOG_READ_MODE", raising=False)
+        deps_shadow = _build_slate_deps({"sports": ["soccer"]})
+        assert callable(deps_shadow.read_catalog)
+
+        # 2. catalog_first mode -> read_catalog should be callable
+        monkeypatch.setenv("COLMILLO_CATALOG_READ_MODE", "catalog_first")
+        deps_cat_first = _build_slate_deps({"sports": ["soccer"]})
+        assert callable(deps_cat_first.read_catalog)
+
+        # 3. live mode -> read_catalog should be None
+        monkeypatch.setenv("COLMILLO_CATALOG_READ_MODE", "live")
+        deps_live = _build_slate_deps({"sports": ["soccer"]})
+        assert deps_live.read_catalog is None
+

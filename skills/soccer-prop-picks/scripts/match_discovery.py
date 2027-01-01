@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import re
+from collections import Counter
 from datetime import datetime, timezone
 from typing import Any, Callable
 
@@ -9,9 +11,14 @@ from llm.intelligence_prompt_builder import (
     build_match_discovery_system_prompt,
     build_match_discovery_user_prompt,
 )
+from pick_request import normalize_league
 
 
 SUPPORTED_DISCOVERY_SPORTS: tuple[str, ...] = ("soccer", "basketball", "baseball", "nfl")
+EXCLUDED_DISCOVERY_COMPETITIONS: frozenset[str] = frozenset({
+    "fifa u 20 womens world cup",
+    "fiba 3x3 u23 mens world cup",
+})
 
 
 class MatchDiscoveryError(RuntimeError):
@@ -22,6 +29,24 @@ class MatchDiscoveryValidationError(MatchDiscoveryError):
     def __init__(self, errors: list[str]) -> None:
         self.errors = errors
         super().__init__("; ".join(errors))
+
+
+def resolve_discovery_target(
+    provider: str | None, model: str | None, getenv: Callable[[str], str | None] = os.getenv,
+) -> tuple[str, str]:
+    """Resolve the provider and case-sensitive model without creating a client."""
+    name = (provider or getenv("COLMILLO_LLM_PROVIDER") or "gemini").lower().strip()
+    defaults = {"gemini": ("GEMINI_MODEL", "gemini-2.5-flash"),
+                "grok": ("XAI_MODEL", "grok-3"), "openai": ("OPENAI_MODEL", "gpt-4.1-mini")}
+    if name not in defaults:
+        raise MatchDiscoveryError(f"Unsupported LLM provider '{name}'. Supported: gemini, grok, openai.")
+    variable, fallback = defaults[name]
+    return name, model or getenv(variable) or fallback
+
+
+def nfl_discovery_timezone(requested: str | None) -> str:
+    """Return the NFL schedule timezone used for discovery and date filtering."""
+    return requested or os.getenv("COLMILLO_TIMEZONE") or "America/Chicago"
 
 
 def validate_match_discovery_inputs(
@@ -37,9 +62,9 @@ def validate_match_discovery_inputs(
     except ValueError:
         errors.append(f"Invalid date '{date_utc}'. Expected YYYY-MM-DD format.")
 
-    if not 1 <= limit_per_sport <= 5:
+    if not 1 <= limit_per_sport <= 10:
         errors.append(
-            f"limit_per_sport must be between 1 and 5, got {limit_per_sport}."
+            f"limit_per_sport must be between 1 and 10, got {limit_per_sport}."
         )
 
     normalized_sports: list[str] = []
@@ -80,13 +105,9 @@ class MatchDiscoveryClient:
         getenv: Callable[[str], str | None] = os.getenv,
         provider: str | None = None,
         model: str | None = None,
-        max_output_tokens: int = 4000,
+        max_output_tokens: int = 8192,
     ) -> "MatchDiscoveryClient":
-        resolved_provider = (
-            provider
-            or getenv("COLMILLO_LLM_PROVIDER")
-            or "gemini"
-        ).lower().strip()
+        resolved_provider, resolved_model = resolve_discovery_target(provider, model, getenv)
 
         if resolved_provider == "gemini":
             api_key = getenv("GEMINI_API_KEY")
@@ -96,11 +117,14 @@ class MatchDiscoveryClient:
                 )
             from llm.gemini_client import GeminiLLMClient
 
+            discovery_timeout = float(getenv("COLMILLO_DISCOVERY_TIMEOUT") or 90.0)
             client = GeminiLLMClient(
                 api_key=api_key,
-                model=model or getenv("GEMINI_MODEL") or "gemini-2.5-flash",
+                model=resolved_model,
                 search_grounding=True,
-                max_output_tokens=max_output_tokens,
+                max_output_tokens=max(8192, max_output_tokens),
+                timeout_seconds=discovery_timeout,
+                max_retries=2,
             )
         elif resolved_provider == "grok":
             api_key = getenv("XAI_API_KEY")
@@ -113,7 +137,7 @@ class MatchDiscoveryClient:
             client = GrokLLMClient(
                 api_key=api_key,
                 base_url=getenv("XAI_BASE_URL") or "https://api.x.ai/v1",
-                model=model or getenv("XAI_MODEL") or "grok-3",
+                model=resolved_model,
             )
         elif resolved_provider == "openai":
             api_key = getenv("OPENAI_API_KEY")
@@ -128,7 +152,7 @@ class MatchDiscoveryClient:
             sdk_client = OpenAI(api_key=api_key)
             client = OpenAILLMClient(
                 sdk_client=sdk_client,
-                model=model or getenv("OPENAI_MODEL") or "gpt-4.1-mini",
+                model=resolved_model,
             )
         else:
             raise MatchDiscoveryError(
@@ -144,6 +168,7 @@ class MatchDiscoveryClient:
         sports: list[str],
         limit_per_sport: int = 5,
         timezone: str | None = None,
+        league_priorities: dict[str, dict[str, int]] | None = None,
     ) -> dict[str, Any]:
         normalized_sports = validate_match_discovery_inputs(
             date_utc=date_utc,
@@ -160,17 +185,28 @@ class MatchDiscoveryClient:
                     date_utc=date_utc,
                     sport=sport,
                     limit_per_sport=limit_per_sport,
-                    **({"timezone_name": timezone or os.getenv("COLMILLO_TIMEZONE") or "America/Chicago"} if sport == "nfl" else {}),
+                    league_priorities=(league_priorities or {}).get(sport, {}),
+                    **({"timezone_name": nfl_discovery_timezone(timezone)} if sport == "nfl" else {}),
                 )
                 generated_at_utc = generated_at_utc or _string_or_none(
                     raw.get("generated_at_utc")
                 )
+                # A URL emitted in structured text is not evidence by itself.  Gemini
+                # exposes the provider's grounding metadata separately; preserve that
+                # boundary so normalization can only accept URLs the provider actually
+                # returned as grounding sources.  Other providers may not expose this
+                # metadata yet, in which case their suggestions are honestly withheld.
+                raw = {
+                    **raw,
+                    "grounding_sources": _grounding_sources_from_client(self._client),
+                }
                 results[sport] = _normalize_sport_result(
                     raw=raw,
                     sport=sport,
                     date_utc=date_utc,
                     limit_per_sport=limit_per_sport,
                     timezone=timezone,
+                    league_priorities=(league_priorities or {}).get(sport, {}),
                 )
             except LLMError as exc:
                 results[sport] = _error_result(str(exc))
@@ -191,12 +227,14 @@ class MatchDiscoveryClient:
         sport: str,
         limit_per_sport: int,
         timezone_name: str | None = None,
+        league_priorities: dict[str, int] | None = None,
     ) -> dict[str, Any]:
         system_prompt = build_match_discovery_system_prompt()
         user_prompt = build_match_discovery_user_prompt(
             date_utc=date_utc,
             sports=[sport],
             limit_per_sport=limit_per_sport,
+            league_priorities={sport: league_priorities or {}},
         )
         if timezone_name:
             user_prompt += f"\nInterpret {date_utc} in {timezone_name}; kickoff_utc may fall on the next UTC day. event_date must be the requested local date."
@@ -217,6 +255,7 @@ def _normalize_sport_result(
     date_utc: str,
     limit_per_sport: int,
     timezone: str | None = None,
+    league_priorities: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     sport_payload = _extract_sport_payload(raw, sport)
     provider = _string_or_none(raw.get("provider"))
@@ -227,7 +266,7 @@ def _normalize_sport_result(
     if not isinstance(raw_matches, list):
         return _error_result(f"Discovery response for '{sport}' has non-list matches.")
 
-    matches = [
+    normalized_matches = [
         _normalize_match(
             item=item,
             sport=sport,
@@ -235,10 +274,20 @@ def _normalize_sport_result(
             source_provider=provider,
             source_model=model,
             fallback_sources=raw.get("sources", []),
+            grounding_sources=raw.get("grounding_sources", []),
         )
-        for item in raw_matches[:limit_per_sport]
+        for item in raw_matches
         if isinstance(item, dict)
     ]
+
+    rejected: Counter[str] = Counter()
+    matches: list[dict[str, Any]] = []
+    for match in normalized_matches:
+        reason = _fixture_rejection_reason(match)
+        if reason:
+            rejected[reason] += 1
+        else:
+            matches.append(match)
 
     if sport == "nfl":
         from nfl_domain import timestamp
@@ -247,23 +296,74 @@ def _normalize_sport_result(
 
         reference = datetime.now(utc_timezone.utc)
         try:
-            zone = ZoneInfo(timezone or os.getenv("COLMILLO_TIMEZONE") or "America/Chicago")
+            zone = ZoneInfo(nfl_discovery_timezone(timezone))
         except (ZoneInfoNotFoundError, ValueError) as exc:
             raise MatchDiscoveryError("Invalid NFL date timezone.") from exc
-        matches = [m for m in matches
-                   if (kickoff := timestamp(m.get("kickoff_utc"))) is not None
-                   and kickoff > reference and kickoff.astimezone(zone).date().isoformat() == date_utc
-                   and (m.get("league") or "").lower() == "nfl"]
+        eligible_matches: list[dict[str, Any]] = []
+        for match in matches:
+            kickoff = timestamp(match.get("kickoff_utc"))
+            if kickoff is None:
+                rejected["invalid_kickoff"] += 1
+            elif kickoff <= reference:
+                rejected["already_started"] += 1
+            elif kickoff.astimezone(zone).date().isoformat() != date_utc:
+                rejected["wrong_date"] += 1
+            elif (match.get("league") or "").lower() != "nfl":
+                rejected["unsupported_league"] += 1
+            else:
+                eligible_matches.append(match)
+        matches = eligible_matches
         for match in matches:
             match["event_date"] = date_utc
     else:
-        matches = [m for m in matches if _matches_requested_date(m, date_utc, timezone=timezone)]
-        matches = [m for m in matches if _is_match_upcoming(m)]
+        dated_matches: list[dict[str, Any]] = []
+        for match in matches:
+            if not _matches_requested_date(match, date_utc, timezone=timezone):
+                rejected["wrong_date"] += 1
+            elif not _is_match_upcoming(match):
+                rejected["already_started"] += 1
+            else:
+                dated_matches.append(match)
+        matches = dated_matches
+
+    included_matches: list[dict[str, Any]] = []
+    for match in matches:
+        if _is_excluded_competition(match):
+            rejected["unsupported_league"] += 1
+        else:
+            included_matches.append(match)
+    matches = included_matches
+    priorities = league_priorities or {}
+    matches.sort(key=lambda match: (
+        -priorities.get(str(match.get("league") or ""), 0),
+        match.get("kickoff_utc") or "",
+        match.get("home_team") or "",
+    ))
+    matches = matches[:limit_per_sport]
 
     data_quality = sport_payload.get("data_quality")
     if not isinstance(data_quality, dict):
-        data_quality = {"status": "ok" if matches else "empty"}
+        data_quality = {}
     error = _string_or_none(sport_payload.get("error"))
+
+    # Candidate-shaped LLM text without fixture evidence is neither an empty
+    # schedule nor a provider failure. Withhold it and explain the outcome.
+    if error:
+        status = "error"
+    elif matches:
+        status = "verified"
+    elif normalized_matches:
+        status = "unavailable"
+    else:
+        status = "empty"
+    data_quality = {
+        **data_quality,
+        "status": status,
+        "verified_count": len(matches),
+        "rejected_counts": dict(sorted(rejected.items())),
+    }
+    if status == "unavailable":
+        data_quality["reason"] = "No verifiable upcoming fixtures were returned."
 
     return {
         "matches": matches,
@@ -332,11 +432,26 @@ def _normalize_match(
     source_provider: str | None,
     source_model: str | None,
     fallback_sources: Any,
+    grounding_sources: Any = (),
 ) -> dict[str, Any]:
     teams = item.get("teams") if isinstance(item.get("teams"), dict) else {}
     home_team = _string_or_none(item.get("home_team")) or _team_name(teams.get("home"))
     away_team = _string_or_none(item.get("away_team")) or _team_name(teams.get("away"))
-    sources = _normalize_sources(item.get("sources") or fallback_sources)
+    sources = _normalize_sources(
+        item.get("sources") or fallback_sources,
+        grounding_sources=grounding_sources,
+    )
+
+    raw_league = _string_or_none(item.get("league"))
+    raw_comp = _string_or_none(item.get("competition"))
+    normalized_league = normalize_league(raw_league, sport)
+    if not normalized_league and raw_comp:
+        normalized_league = normalize_league(raw_comp, sport)
+    # Discovery is broader than the current prop-data adapters. Retain a
+    # verifiable fixture under a stable key so the customer can rank it rather
+    # than silently losing it just because the model used a new competition.
+    if not normalized_league:
+        normalized_league = _discovery_league_key(raw_league or raw_comp)
 
     data_quality = item.get("data_quality")
     if not isinstance(data_quality, dict):
@@ -361,8 +476,8 @@ def _normalize_match(
         "home_team": home_team or "Unknown",
         "away_team": away_team or "Unknown",
         "event_date": _string_or_none(item.get("event_date")) or date_utc,
-        "league": _string_or_none(item.get("league")),
-        "competition": _string_or_none(item.get("competition")),
+        "league": normalized_league,
+        "competition": raw_comp or raw_league or normalized_league,
         "kickoff_utc": _string_or_none(item.get("kickoff_utc")),
         "importance": _string_or_none(item.get("importance"))
         or _string_or_none(item.get("match_importance"))
@@ -375,17 +490,96 @@ def _normalize_match(
     }
 
 
-def _normalize_sources(raw_sources: Any) -> list[dict[str, str | None]]:
+def _fixture_rejection_reason(match: dict[str, Any]) -> str | None:
+    """Return why a candidate cannot be offered as a verified fixture."""
+    if match.get("home_team") == "Unknown" or match.get("away_team") == "Unknown":
+        return "missing_teams"
+    if not _parse_kickoff(match.get("kickoff_utc")):
+        return "missing_kickoff"
+    if not match.get("league"):
+        return "unsupported_league"
+    if not any(source.get("grounded") for source in match.get("sources", [])):
+        return "missing_citation"
+    return None
+
+
+def _parse_kickoff(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _is_usable_source_url(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    normalized = value.strip().lower()
+    return normalized.startswith("https://") or normalized.startswith("http://")
+
+
+def _is_excluded_competition(match: dict[str, Any]) -> bool:
+    """Return whether a match belongs to a competition excluded from suggestions."""
+    competition = _string_or_none(match.get("competition"))
+    league = _string_or_none(match.get("league"))
+    return any(
+        _normalize_competition_name(value) in EXCLUDED_DISCOVERY_COMPETITIONS
+        for value in (competition, league)
+        if value
+    )
+
+
+def _normalize_competition_name(value: str) -> str:
+    normalized = value.casefold().replace("'", "").replace("’", "")
+    return " ".join("".join(char if char.isalnum() else " " for char in normalized).split())
+
+
+def _normalize_sources(
+    raw_sources: Any, *, grounding_sources: Any
+) -> list[dict[str, str | bool | None]]:
     if not isinstance(raw_sources, list):
         return []
-    normalized: list[dict[str, str | None]] = []
+    trusted_sources = [
+        {"label": _string_or_none(source.get("title")) or "provider-grounded source", "url": url}
+        for source in grounding_sources if isinstance(grounding_sources, list)
+        for url in [_string_or_none(source.get("url")) if isinstance(source, dict) else _string_or_none(getattr(source, "url", None))]
+        if url and _is_usable_source_url(url)
+    ]
+    trusted_urls = {source["url"] for source in trusted_sources}
+    normalized: list[dict[str, str | bool | None]] = []
     for source in raw_sources:
         if not isinstance(source, dict):
             continue
         label = _string_or_none(source.get("label")) or _string_or_none(source.get("title"))
         url = _string_or_none(source.get("url"))
-        normalized.append({"label": label or "source", "url": url})
+        normalized.append({"label": label or "source", "url": url, "grounded": url in trusted_urls})
+    # Grounding metadata is provider-issued evidence. Models often omit it or
+    # paraphrase its URL in their JSON; attach the original citation instead
+    # of withholding an otherwise complete scheduled fixture.
+    if trusted_sources and not any(source["grounded"] for source in normalized):
+        normalized.append({**trusted_sources[0], "grounded": True})
     return normalized
+
+
+def _discovery_league_key(value: str | None) -> str | None:
+    """Canonicalize an otherwise unknown competition for discovery/ranking."""
+    if not value:
+        return None
+    key = re.sub(r"[^a-z0-9]+", "_", value.casefold()).strip("_")
+    return key or None
+
+
+def _grounding_sources_from_client(client: LLMClient) -> list[dict[str, str]]:
+    """Return provider-issued citations without trusting model-authored JSON."""
+    raw_sources = getattr(client, "last_sources", ())
+    sources: list[dict[str, str]] = []
+    for source in raw_sources or ():
+        url = _string_or_none(source.get("url")) if isinstance(source, dict) else _string_or_none(getattr(source, "url", None))
+        if url and _is_usable_source_url(url):
+            title = _string_or_none(source.get("title")) if isinstance(source, dict) else _string_or_none(getattr(source, "title", None))
+            sources.append({"url": url, "title": title or "source"})
+    return sources
 
 
 def _team_name(raw_team: Any) -> str | None:

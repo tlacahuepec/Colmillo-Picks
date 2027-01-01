@@ -62,8 +62,12 @@ class SoccerModule:
     @property
     def supported_leagues(self) -> set[str]:
         return {
-            "premier_league", "la_liga", "serie_a", "bundesliga",
-            "ligue_1", "mls", "champions_league",
+            "world_cup", "champions_league", "europa_league", "conference_league",
+            "copa_america", "euro", "nations_league", "world_cup_qualifying",
+            "concaaf_gold_cup", "afcon", "premier_league", "la_liga", "serie_a",
+            "bundesliga", "ligue_1", "brasileirao", "liga_mx", "mls",
+            "primeira_liga", "eredivisie", "argentina_primera", "championship",
+            "scottish_premiership", "belgian_pro_league", "turkish_super_lig",
         }
 
     @property
@@ -129,7 +133,8 @@ def _build_basketball_module():
 
     config = LLMFixtureProviderConfig.from_env()
     if not config.is_configured():
-        return BasketballModule()
+        from basketball_prop_lines_adapter import BasketballPropLinesAdapter
+        return BasketballModule(props_provider=BasketballPropLinesAdapter())
 
     game_provider = None
     stats_provider = None
@@ -180,6 +185,10 @@ def _build_basketball_module():
     except Exception:
         pass
 
+    if props_provider is None:
+        from basketball_prop_lines_adapter import BasketballPropLinesAdapter
+        props_provider = BasketballPropLinesAdapter()
+
     return BasketballModule(
         game_provider=game_provider,
         stats_provider=stats_provider,
@@ -204,6 +213,7 @@ def _build_baseball_module():  # noqa: E302
             StatsAPISplitsAdapter,
             StatsAPIWeatherAdapter,
         )
+        from mlb_prop_lines_adapter import MLBPropLinesAdapter
         from mlb_collection import MLBCollectionService
         from baseball_module import BaseballModule
 
@@ -220,6 +230,7 @@ def _build_baseball_module():  # noqa: E302
             bullpen=StatsAPIBullpenAdapter(client=client, config=config),
             weather=StatsAPIWeatherAdapter(client=client, config=config),
             ballpark=StatsAPIBallparkAdapter(client=client, config=config),
+            prop_lines=MLBPropLinesAdapter(),
         )
         enrichment_provider = None
         gemini_api_key = os.getenv("GEMINI_API_KEY")

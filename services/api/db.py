@@ -15,9 +15,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
-from sqlalchemy import Column, DateTime, Integer, String, Text, create_engine, inspect, text
+from sqlalchemy import DateTime, Integer, String, Text, create_engine, inspect, select, text, update
 from sqlalchemy.engine import Engine
-from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 
 class Base(DeclarativeBase):
@@ -42,29 +42,29 @@ class PickRun(Base):
 
     __tablename__ = "picks_history"
 
-    id = Column(String(36), primary_key=True)
-    created_at = Column(DateTime(timezone=True), nullable=False)
-    match_query = Column(String(255), nullable=False)
-    competition = Column(String(255), nullable=True)
-    top_n = Column(Integer, nullable=False)
-    request_json = Column(Text, nullable=False)
-    report_markdown = Column(Text, nullable=False, default="")
-    scores_json = Column(Text, nullable=False, default="[]")
-    trace_json = Column(Text, nullable=True)
-    fixture_status = Column(String(64), nullable=True)
-    llm_status = Column(String(64), nullable=True)
-    latency_ms = Column(Integer, nullable=True)
-    status = Column(String(16), nullable=False, default=PICK_STATUS_PENDING)
-    error_stage = Column(String(64), nullable=True)
-    error_message = Column(Text, nullable=True)
-    error_details_json = Column(Text, nullable=True)  # Rich observability context for failures (Epic #219)
-    sport = Column(String(32), nullable=True)
-    league = Column(String(64), nullable=True)
-    markets_json = Column(Text, nullable=True)
-    scheduled_kickoff_utc = Column(DateTime(timezone=True), nullable=True)
-    operation_id = Column(String(64), nullable=True)
-    outcome = Column(String(16), nullable=True)
-    diagnostics_json = Column(Text, nullable=True)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    match_query: Mapped[str] = mapped_column(String(255), nullable=False)
+    competition: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    top_n: Mapped[int] = mapped_column(Integer, nullable=False)
+    request_json: Mapped[str] = mapped_column(Text, nullable=False)
+    report_markdown: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    scores_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    trace_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    fixture_status: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    llm_status: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default=PICK_STATUS_PENDING)
+    error_stage: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    error_details_json: Mapped[str | None] = mapped_column(Text, nullable=True)  # Rich observability context for failures (Epic #219)
+    sport: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    league: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    markets_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    scheduled_kickoff_utc: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    operation_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    outcome: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    diagnostics_json: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class PickOutcome(Base):
@@ -76,15 +76,15 @@ class PickOutcome(Base):
 
     __tablename__ = "pick_outcomes"
 
-    id = Column(String(36), primary_key=True)
-    pick_id = Column(String(36), nullable=False, index=True)
-    rank = Column(Integer, nullable=False)
-    player = Column(String(255), nullable=False)
-    market = Column(String(64), nullable=False)
-    result = Column(String(8), nullable=False)  # win | loss | push | void
-    recorded_at = Column(DateTime(timezone=True), nullable=False)
-    resolution_attempted_at = Column(DateTime(timezone=True), nullable=True)
-    last_resolution_error = Column(Text, nullable=True)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    pick_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    rank: Mapped[int] = mapped_column(Integer, nullable=False)
+    player: Mapped[str] = mapped_column(String(255), nullable=False)
+    market: Mapped[str] = mapped_column(String(64), nullable=False)
+    result: Mapped[str] = mapped_column(String(8), nullable=False)  # win | loss | push | void
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    resolution_attempted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_resolution_error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class PickJob(Base):
@@ -92,15 +92,15 @@ class PickJob(Base):
 
     __tablename__ = "pick_jobs"
 
-    id = Column(String(36), primary_key=True)
-    pick_id = Column(String(36), nullable=False, index=True)
-    request_json = Column(Text, nullable=False)
-    bundle_kwargs_json = Column(Text, nullable=False)
-    state = Column(String(16), nullable=False, default=PICK_STATUS_QUEUED)
-    attempts = Column(Integer, nullable=False, default=0)
-    last_error = Column(Text, nullable=True)
-    created_at = Column(DateTime(timezone=True), nullable=False)
-    updated_at = Column(DateTime(timezone=True), nullable=False)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    pick_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    request_json: Mapped[str] = mapped_column(Text, nullable=False)
+    bundle_kwargs_json: Mapped[str] = mapped_column(Text, nullable=False)
+    state: Mapped[str] = mapped_column(String(16), nullable=False, default=PICK_STATUS_QUEUED)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
 class SlateRun(Base):
@@ -108,24 +108,32 @@ class SlateRun(Base):
 
     __tablename__ = "slate_runs"
 
-    id = Column(String(36), primary_key=True)
-    created_at = Column(DateTime(timezone=True), nullable=False)
-    status = Column(String(16), nullable=False, default=PICK_STATUS_PENDING)
-    request_json = Column(Text, nullable=False)
-    candidates_json = Column(Text, nullable=False, default="[]")
-    match_runs_json = Column(Text, nullable=False, default="[]")
-    latency_ms = Column(Integer, nullable=True)
-    discovery_latency_ms = Column(Integer, nullable=True)
-    error_stage = Column(String(64), nullable=True)
-    error_message = Column(Text, nullable=True)
-    matches_attempted = Column(Integer, nullable=True)
-    matches_succeeded = Column(Integer, nullable=True)
-    prompt_tokens = Column(Integer, nullable=True)
-    completion_tokens = Column(Integer, nullable=True)
-    total_tokens = Column(Integer, nullable=True)
-    operation_id = Column(String(64), nullable=True)
-    outcome = Column(String(16), nullable=True)
-    diagnostics_json = Column(Text, nullable=True)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default=PICK_STATUS_PENDING)
+    request_json: Mapped[str] = mapped_column(Text, nullable=False)
+    candidates_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    match_runs_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    discovery_latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    error_stage: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    matches_attempted: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    matches_succeeded: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    prompt_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    completion_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    total_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    operation_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    outcome: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    diagnostics_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    progress_stage: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    matches_discovered: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    matches_completed: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    discovered_matches_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    stop_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    interrupted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    resume_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
 
 class SlateJob(Base):
@@ -133,14 +141,16 @@ class SlateJob(Base):
 
     __tablename__ = "slate_jobs"
 
-    id = Column(String(36), primary_key=True)
-    slate_id = Column(String(36), nullable=False, index=True)
-    request_json = Column(Text, nullable=False)
-    state = Column(String(16), nullable=False, default=PICK_STATUS_QUEUED)
-    attempts = Column(Integer, nullable=False, default=0)
-    last_error = Column(Text, nullable=True)
-    created_at = Column(DateTime(timezone=True), nullable=False)
-    updated_at = Column(DateTime(timezone=True), nullable=False)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    slate_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    request_json: Mapped[str] = mapped_column(Text, nullable=False)
+    state: Mapped[str] = mapped_column(String(16), nullable=False, default=PICK_STATUS_QUEUED)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 # Module-level engine/session factory; rebuilt by ``configure_engine`` so tests
@@ -207,11 +217,26 @@ def _ensure_added_columns(engine: Engine) -> None:
             ("operation_id", "VARCHAR(64)"),
             ("outcome", "VARCHAR(16)"),
             ("diagnostics_json", "TEXT"),
+            ("progress_stage", "VARCHAR(32)"),
+            ("matches_discovered", "INTEGER"),
+            ("matches_completed", "INTEGER"),
+            ("discovered_matches_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("heartbeat_at", "TIMESTAMP"),
+            ("stop_reason", "VARCHAR(32)"),
+            ("interrupted_at", "TIMESTAMP"),
+            ("resume_count", "INTEGER NOT NULL DEFAULT 0"),
         ]
         with engine.begin() as conn:
             for col_name, col_def in slate_additive:
                 if col_name not in existing_cols:
                     conn.execute(text(f"ALTER TABLE slate_runs ADD COLUMN {col_name} {col_def}"))
+
+    if "slate_jobs" in inspector.get_table_names():
+        existing_cols = {col["name"] for col in inspector.get_columns("slate_jobs")}
+        with engine.begin() as conn:
+            for col_name, col_def in [("heartbeat_at", "TIMESTAMP"), ("lease_until", "TIMESTAMP")]:
+                if col_name not in existing_cols:
+                    conn.execute(text(f"ALTER TABLE slate_jobs ADD COLUMN {col_name} {col_def}"))
 
 
 def configure_engine(url: str | None = None) -> Engine:
@@ -357,36 +382,25 @@ def enqueue_pick_job(*, pick_id: str, request_dict: dict[str, Any], bundle_kwarg
     return job
 
 
+def _claim_next_job(session: Session, model: type[PickJob] | type[SlateJob], now: datetime) -> str | None:
+    """Claim one FIFO job with a single typed UPDATE ... RETURNING statement."""
+    first = select(model.id).where(model.state == PICK_STATUS_QUEUED).order_by(
+        model.created_at, model.id,
+    ).limit(1).scalar_subquery()
+    claim = update(model).where(model.id == first).values(
+        state=PICK_STATUS_RUNNING, attempts=model.attempts + 1, updated_at=now,
+    ).returning(model.id)
+    return session.execute(claim.execution_options(synchronize_session=False)).scalar_one_or_none()
+
+
 def dequeue_pick_job() -> PickJob | None:
     with session_scope() as session:
         now = datetime.now(timezone.utc)
-        claimed = session.execute(
-            text(
-                """
-                UPDATE pick_jobs
-                SET state = :running_state,
-                    attempts = attempts + 1,
-                    updated_at = :updated_at
-                WHERE id = (
-                    SELECT id
-                    FROM pick_jobs
-                    WHERE state = :queued_state
-                    ORDER BY created_at ASC
-                    LIMIT 1
-                )
-                RETURNING id
-                """
-            ),
-            {
-                "running_state": PICK_STATUS_RUNNING,
-                "queued_state": PICK_STATUS_QUEUED,
-                "updated_at": now,
-            },
-        ).first()
-        if claimed is None:
+        job_id = _claim_next_job(session, PickJob, now)
+        if job_id is None:
             return None
 
-        job = session.get(PickJob, str(claimed.id))
+        job = session.get(PickJob, job_id)
         if job is None:
             return None
 
@@ -416,8 +430,13 @@ def mark_pick_success(
     pick_id: str,
     result: dict[str, Any],
     latency_ms: int,
+    scheduled_kickoff_utc: datetime | None = None,
 ) -> PickRun | None:
-    """Update a pending row with the rendered pipeline output."""
+    """Update a pending row with the rendered pipeline output.
+
+    ``scheduled_kickoff_utc`` must be a verified start time (see
+    ``services.api.scheduled_kickoff``); the worker grades picks after it.
+    """
     trace = result.get("trace") or {}
     match_inputs = result.get("match_inputs") or {}
     fixture_status = None
@@ -448,6 +467,7 @@ def mark_pick_success(
             _normalize_status_value(trace.get("llm_status")) if isinstance(trace, dict) else None
         )
         row.latency_ms = latency_ms
+        row.scheduled_kickoff_utc = scheduled_kickoff_utc
         row.error_stage = None
         row.error_message = None
         session.add(row)
@@ -477,8 +497,11 @@ def mark_pick_failed(
         from services.diagnostics import MESSAGES, safe_metadata
         row.outcome = "failed"
         safe = safe_metadata(error_details or {}, include_frames=False)
+        error_code = str(safe.get("error_code") or "")
+        fallback_summary = MESSAGES["collection_error"] if stage == "collect" else MESSAGES["unexpected_error"]
+        summary = MESSAGES.get(error_code, fallback_summary)
         row.diagnostics_json = json.dumps({"outcome": "failed", "stage": stage,
-                                           "summary": MESSAGES.get(safe.get("error_code"), MESSAGES["collection_error"] if stage == "collect" else MESSAGES["unexpected_error"]),
+                                           "summary": summary,
                                            **safe})
         row.error_stage = stage[:64]
         row.error_message = message
@@ -513,9 +536,9 @@ VALID_OUTCOME_RESULTS = frozenset({"win", "loss", "push", "void"})
 
 
 def record_outcomes(*, pick_id: str, outcomes: list[dict[str, Any]]) -> list[PickOutcome]:
-    """Persist a batch of per-pick outcomes; returns the inserted rows."""
+    """Persist explicit grades, updating an already-recorded rank in place."""
     now = datetime.now(timezone.utc)
-    rows: list[PickOutcome] = []
+    normalized: list[tuple[int, str, str, str]] = []
     for entry in outcomes:
         result_value = str(entry.get("result", "")).lower()
         if result_value not in VALID_OUTCOME_RESULTS:
@@ -523,19 +546,33 @@ def record_outcomes(*, pick_id: str, outcomes: list[dict[str, Any]]) -> list[Pic
                 f"Invalid outcome result '{result_value}'. "
                 f"Allowed: {sorted(VALID_OUTCOME_RESULTS)}."
             )
-        rows.append(
-            PickOutcome(
-                id=str(uuid.uuid4()),
-                pick_id=pick_id,
-                rank=int(entry.get("rank", 0)),
-                player=str(entry.get("player", ""))[:255],
-                market=str(entry.get("market", ""))[:64],
-                result=result_value,
-                recorded_at=now,
-            )
-        )
+        normalized.append((
+            int(entry.get("rank", 0)),
+            str(entry.get("player", ""))[:255],
+            str(entry.get("market", ""))[:64],
+            result_value,
+        ))
+
+    rows: list[PickOutcome] = []
     with session_scope() as session:
-        session.add_all(rows)
+        for rank, player, market, result_value in normalized:
+            row = (
+                session.query(PickOutcome)
+                .filter(PickOutcome.pick_id == pick_id, PickOutcome.rank == rank)
+                .order_by(PickOutcome.recorded_at.desc(), PickOutcome.id.desc())
+                .first()
+            )
+            if row is None:
+                row = PickOutcome(id=str(uuid.uuid4()), pick_id=pick_id, rank=rank)
+                session.add(row)
+            row.player = player
+            row.market = market
+            row.result = result_value
+            row.recorded_at = now
+            rows.append(row)
+        session.flush()
+        for row in rows:
+            session.refresh(row)
     return rows
 
 
@@ -665,6 +702,7 @@ def create_pending_slate_run(*, request_payload: dict[str, Any]) -> SlateRun:
         request_json=json.dumps(_safe_request_payload(request_payload), default=str),
         candidates_json="[]",
         match_runs_json="[]",
+        discovered_matches_json="[]",
     )
     with session_scope() as session:
         session.add(row)
@@ -684,11 +722,14 @@ def enqueue_slate_job(*, slate_id: str, request_dict: dict[str, Any]) -> SlateJo
         last_error=None,
         created_at=now,
         updated_at=now,
+        heartbeat_at=now,
     )
     with session_scope() as session:
         row = session.get(SlateRun, slate_id)
         if row is not None:
             row.status = PICK_STATUS_QUEUED
+            row.progress_stage = "queued"
+            row.heartbeat_at = now
             session.add(row)
         session.add(job)
     emit("operation.accepted", operation_id=request_dict["operation_id"], outcome="queued", slate_id=slate_id, job_id=job.id)
@@ -698,40 +739,21 @@ def enqueue_slate_job(*, slate_id: str, request_dict: dict[str, Any]) -> SlateJo
 def dequeue_slate_job() -> SlateJob | None:
     with session_scope() as session:
         now = datetime.now(timezone.utc)
-        claimed = session.execute(
-            text(
-                """
-                UPDATE slate_jobs
-                SET state = :running_state,
-                    attempts = attempts + 1,
-                    updated_at = :updated_at
-                WHERE id = (
-                    SELECT id
-                    FROM slate_jobs
-                    WHERE state = :queued_state
-                    ORDER BY created_at ASC
-                    LIMIT 1
-                )
-                RETURNING id
-                """
-            ),
-            {
-                "running_state": PICK_STATUS_RUNNING,
-                "queued_state": PICK_STATUS_QUEUED,
-                "updated_at": now,
-            },
-        ).first()
-        if claimed is None:
+        job_id = _claim_next_job(session, SlateJob, now)
+        if job_id is None:
             return None
 
-        job = session.get(SlateJob, str(claimed.id))
+        job = session.get(SlateJob, job_id)
         if job is None:
             return None
 
         row = session.get(SlateRun, job.slate_id)
         if row is not None:
             row.status = PICK_STATUS_RUNNING
+            row.progress_stage = "starting"
+            row.heartbeat_at = now
             session.add(row)
+        job.heartbeat_at = now
         session.add(job)
         session.flush()
         session.refresh(job)
@@ -759,8 +781,10 @@ def mark_slate_success(
         row.status = PICK_STATUS_SUCCESS
         from services.diagnostics import MESSAGES
         failed = partial or any(m.get("status") in {"failed", "pending_data"} for m in match_runs)
-        row.outcome = "partial" if failed else "success" if candidates else "no_picks"
-        row.diagnostics_json = json.dumps({"outcome": row.outcome, "summary": MESSAGES[row.outcome], "pick_count": len(candidates)})
+        outcome = "partial" if failed else ("success" if candidates else "no_picks")
+        row.outcome = outcome
+        summary = MESSAGES.get(outcome, "")
+        row.diagnostics_json = json.dumps({"outcome": outcome, "summary": summary, "pick_count": len(candidates)})
         row.candidates_json = json.dumps(candidates, default=str)
         row.match_runs_json = json.dumps(match_runs, default=str)
         row.latency_ms = latency_ms
@@ -772,6 +796,10 @@ def mark_slate_success(
         row.total_tokens = total_tokens
         row.error_stage = None
         row.error_message = None
+        row.progress_stage = "complete"
+        row.matches_completed = len(match_runs)
+        row.heartbeat_at = datetime.now(timezone.utc)
+        row.stop_reason = None
         session.add(row)
         session.flush()
         session.refresh(row)
@@ -784,6 +812,14 @@ def mark_slate_failed(
     stage: str,
     message: str,
     latency_ms: int,
+    candidates: list[dict[str, Any]] | None = None,
+    match_runs: list[dict[str, Any]] | None = None,
+    discovery_latency_ms: int | None = None,
+    matches_attempted: int | None = None,
+    matches_succeeded: int | None = None,
+    prompt_tokens: int | None = None,
+    completion_tokens: int | None = None,
+    total_tokens: int | None = None,
 ) -> SlateRun | None:
     with session_scope() as session:
         row = session.get(SlateRun, slate_id)
@@ -796,10 +832,114 @@ def mark_slate_failed(
         row.error_stage = stage[:64]
         row.error_message = message
         row.latency_ms = latency_ms
+        if candidates is not None:
+            row.candidates_json = json.dumps(candidates, default=str)
+        if match_runs is not None:
+            row.match_runs_json = json.dumps(match_runs, default=str)
+        if discovery_latency_ms is not None:
+            row.discovery_latency_ms = discovery_latency_ms
+        if matches_attempted is not None:
+            row.matches_attempted = matches_attempted
+        if matches_succeeded is not None:
+            row.matches_succeeded = matches_succeeded
+        row.prompt_tokens = prompt_tokens
+        row.completion_tokens = completion_tokens
+        row.total_tokens = total_tokens
+        row.progress_stage = "failed"
+        row.heartbeat_at = datetime.now(timezone.utc)
         session.add(row)
         session.flush()
         session.refresh(row)
         return row
+
+
+def checkpoint_slate_run(
+    *, slate_id: str, stage: str, discovered_matches: list[dict[str, Any]],
+    candidates: list[dict[str, Any]], match_runs: list[dict[str, Any]],
+    discovery_latency_ms: int | None = None, prompt_tokens: int | None = None,
+    completion_tokens: int | None = None, total_tokens: int | None = None,
+) -> SlateRun | None:
+    """Persist a recoverable sequential slate checkpoint after discovery or a match."""
+    with session_scope() as session:
+        row = session.get(SlateRun, slate_id)
+        if row is None:
+            return None
+        row.status = PICK_STATUS_RUNNING
+        row.progress_stage = stage
+        row.discovered_matches_json = json.dumps(discovered_matches, default=str)
+        row.matches_discovered = len(discovered_matches)
+        row.matches_completed = len(match_runs)
+        row.matches_attempted = len(match_runs)
+        row.matches_succeeded = sum(run.get("status") == "success" for run in match_runs)
+        row.candidates_json = json.dumps(candidates, default=str)
+        row.match_runs_json = json.dumps(match_runs, default=str)
+        row.discovery_latency_ms = discovery_latency_ms
+        row.prompt_tokens = prompt_tokens
+        row.completion_tokens = completion_tokens
+        row.total_tokens = total_tokens
+        row.heartbeat_at = datetime.now(timezone.utc)
+        session.add(row)
+        session.flush()
+        session.refresh(row)
+        return row
+
+
+def mark_slate_interrupted(
+    *, slate_id: str, reason: str, message: str, latency_ms: int,
+    candidates: list[dict[str, Any]], match_runs: list[dict[str, Any]],
+    discovered_matches: list[dict[str, Any]], discovery_latency_ms: int | None,
+    prompt_tokens: int | None = None, completion_tokens: int | None = None,
+    total_tokens: int | None = None,
+) -> SlateRun | None:
+    with session_scope() as session:
+        row = session.get(SlateRun, slate_id)
+        if row is None:
+            return None
+        now = datetime.now(timezone.utc)
+        row.status = "interrupted"
+        row.outcome = "partial"
+        row.progress_stage = "interrupted"
+        row.stop_reason = reason[:32]
+        row.interrupted_at = now
+        row.heartbeat_at = now
+        row.error_stage = "budget" if reason == "budget_exhausted" else "interrupted"
+        row.error_message = message[:500]
+        row.latency_ms = latency_ms
+        row.discovery_latency_ms = discovery_latency_ms
+        row.discovered_matches_json = json.dumps(discovered_matches, default=str)
+        row.matches_discovered = len(discovered_matches)
+        row.matches_completed = len(match_runs)
+        row.matches_attempted = len(match_runs)
+        row.matches_succeeded = sum(run.get("status") == "success" for run in match_runs)
+        row.candidates_json = json.dumps(candidates, default=str)
+        row.match_runs_json = json.dumps(match_runs, default=str)
+        row.prompt_tokens, row.completion_tokens, row.total_tokens = prompt_tokens, completion_tokens, total_tokens
+        session.add(row)
+        session.flush()
+        session.refresh(row)
+        return row
+
+
+def prepare_slate_resume(*, slate_id: str) -> dict[str, Any] | None:
+    """Atomically make an interrupted slate eligible for one explicit resume."""
+    with session_scope() as session:
+        row = session.get(SlateRun, slate_id)
+        if row is None or row.status != "interrupted":
+            return None
+        row.resume_count = (row.resume_count or 0) + 1
+        row.stop_reason = None
+        row.error_stage = None
+        row.error_message = None
+        # Claim the resume before enqueueing the next job so two callers cannot
+        # create duplicate resumes during the short hand-off between requests.
+        row.status = PICK_STATUS_QUEUED
+        row.progress_stage = "queued"
+        row.heartbeat_at = datetime.now(timezone.utc)
+        request = json.loads(row.request_json)
+        request["_resume"] = True
+        session.add(row)
+        session.flush()
+        return request
 
 
 def mark_slate_job_finished(*, job_id: str, success: bool, error_message: str | None = None) -> None:
@@ -810,6 +950,18 @@ def mark_slate_job_finished(*, job_id: str, success: bool, error_message: str | 
         job.state = PICK_STATUS_SUCCESS if success else PICK_STATUS_FAILED
         job.last_error = error_message
         job.updated_at = datetime.now(timezone.utc)
+        session.add(job)
+
+
+def heartbeat_slate_job(*, job_id: str) -> None:
+    """Record that a worker made a durable slate checkpoint."""
+    with session_scope() as session:
+        job = session.get(SlateJob, job_id)
+        if job is None:
+            return
+        now = datetime.now(timezone.utc)
+        job.heartbeat_at = now
+        job.updated_at = now
         session.add(job)
 
 

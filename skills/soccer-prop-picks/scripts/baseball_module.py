@@ -120,6 +120,7 @@ def _context_to_scoring_input(ctx: Any) -> tuple[list[dict[str, Any]], dict[str,
                 "type": "batter",
                 "batting_order": slot.position,
                 "player_id": slot.player_id,
+                **(getattr(slot, "rate_stats", None) or {}),
             })
             lines[slot.player_name] = {}
 
@@ -134,6 +135,7 @@ def _context_to_scoring_input(ctx: Any) -> tuple[list[dict[str, Any]], dict[str,
                 "position": "SP",
                 "type": "pitcher",
                 "player_id": pitcher.player_id,
+                **(getattr(pitcher, "rate_stats", None) or {}),
             })
             lines[pitcher.player_name] = {}
 
@@ -165,7 +167,7 @@ class BaseballModule:
 
     @property
     def supported_leagues(self) -> set[str]:
-        return {"mlb"}
+        return {"mlb", "world_baseball_classic", "premier12", "olympics", "caribbean_series"}
 
     @property
     def supported_markets(self) -> set[str]:
@@ -619,6 +621,7 @@ def _data_quality_from_context(ctx: Any) -> dict[str, Any]:
         else "unavailable",
         "weather_status": getattr(provider_status, "weather", "unknown"),
         "odds_status": getattr(provider_status, "odds", "unknown"),
+        "stats_status": getattr(provider_status, "stats", "unknown"),
         "home_lineup_players": len(getattr(home_order, "slots", []) or []),
         "away_lineup_players": len(getattr(away_order, "slots", []) or []),
     }
